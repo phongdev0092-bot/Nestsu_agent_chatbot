@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -9,220 +10,308 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Ionicons } from './AppIcon';
+import Svg, { Circle, Defs, Path, Pattern, Rect } from 'react-native-svg';
 import {
-  changeEmployeePassword,
-  checkEmployeeEmail,
-  createFirstPassword,
-  EmployeeProfile,
-  loginWithPassword,
-} from '../services/sheetAuthService';
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Clock,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Languages,
+  Lock,
+  Mail,
+  Moon,
+  Sparkles,
+  Sun,
+} from './AppIcon';
+import { useAuthTheme } from '../contexts/AuthThemeContext';
+import { resolvePlatformAuthError } from '../i18n/authStrings';
+import {
+  apiPlatformCheckEmail,
+  apiPlatformLogin,
+  apiPlatformRequestOtp,
+  hydrateEmployeeProfileFromPlatformUser,
+  PlatformUser,
+} from '../services/platformAuthService';
+import { EmployeeProfile } from '../services/sheetAuthService';
+import { AUTH_METRICS } from '../theme/authTokens';
+import {
+  formatCountdown,
+  isValidCompanyEmail,
+} from '../utils/passwordRules';
+import { SetupPasswordModal } from './SetupPasswordModal';
 
-interface LoginScreenProps {
-  onLoginSuccess: (
-    token: string,
-    profile: EmployeeProfile,
-    password?: string
-  ) => void;
+export interface LoginScreenProps {
+  onLoginSuccess: (profile: EmployeeProfile) => void;
 }
 
-type AuthStep =
-  | 'EMAIL'
-  | 'LOGIN_PASSWORD'
-  | 'CREATE_PASSWORD'
-  | 'CHANGE_PASSWORD';
-
 /**
- * Màn hình Đăng nhập thiết kế sang trọng, tối giản theo tông màu Logo Caption Nextsu AI - FPT Telecom.
- * - Không hiển thị bất kỳ dữ liệu cột hay thông tin nội bộ nào của Sheet ra giao diện.
- * - Tích hợp đầy đủ: Xác thực Email -> Nhập mật khẩu / Tạo mật khẩu lần đầu / Đổi mật khẩu.
+ * Màn hình Đăng nhập dùng chung giao diện, Design Tokens (Light/Dark), Song ngữ (VI/EN)
+ * và luồng xác thực `/api/auth/*` với nền tảng NextSu Ai HCM-DNI (`LoginPage.tsx`).
  */
 export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
-  const [step, setStep] = useState<AuthStep>('EMAIL');
-  const [email, setEmail] = useState<string>('');
-  const [oldPassword, setOldPassword] = useState<string>('');
-  const [password, setPassword] = useState<string>('');
-  const [confirmPassword, setConfirmPassword] = useState<string>('');
+  const { lang, setLang, darkMode, toggleDarkMode, tokens, t } = useAuthTheme();
+  const { width } = useWindowDimensions();
+  const isWideDesktop = width >= 1024;
 
-  const [showOldPass, setShowOldPass] = useState<boolean>(false);
-  const [showPass, setShowPass] = useState<boolean>(false);
-  const [showConfirmPass, setShowConfirmPass] = useState<boolean>(false);
-
-  const [focusedField, setFocusedField] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [checkedProfile, setCheckedProfile] = useState<EmployeeProfile | null>(
+  const [step, setStep] = useState<'email' | 'password'>('email');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPwd, setShowPwd] = useState(false);
+  const [remember, setRemember] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [requestingOtp, setRequestingOtp] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [error, setError] = useState('');
+  const [lockSeconds, setLockSeconds] = useState(0);
+  const [focusedField, setFocusedField] = useState<'email' | 'password' | null>(
     null
   );
-  const [avatarLoadError, setAvatarLoadError] = useState<boolean>(false);
 
-  const resetMessages = () => {
-    if (errorMsg) setErrorMsg(null);
-    if (successMsg) setSuccessMsg(null);
+  const shakeAnim = useRef(new Animated.Value(0)).current;
+
+  const triggerShake = () => {
+    shakeAnim.setValue(0);
+    Animated.sequence([
+      Animated.timing(shakeAnim, { toValue: -8, duration: 55, useNativeDriver: true }),
+      Animated.timing(shakeAnim, { toValue: 8, duration: 55, useNativeDriver: true }),
+      Animated.timing(shakeAnim, { toValue: -6, duration: 55, useNativeDriver: true }),
+      Animated.timing(shakeAnim, { toValue: 6, duration: 55, useNativeDriver: true }),
+      Animated.timing(shakeAnim, { toValue: 0, duration: 50, useNativeDriver: true }),
+    ]).start();
   };
 
-  // Bước 1: Kiểm tra tài khoản Email
+  useEffect(() => {
+    if (lockSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setLockSeconds((s) => (s > 1 ? s - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockSeconds]);
+
+  const completeAuthenticatedFlow = async (user: PlatformUser) => {
+    // Xóa mật khẩu khỏi bộ nhớ ngay lập tức trước khi chuyển màn hình
+    setPassword('');
+    setShowPwd(false);
+    setError('');
+    setLockSeconds(0);
+    setLoading(true);
+    try {
+      const hydrated = await hydrateEmployeeProfileFromPlatformUser(user);
+      onLoginSuccess(hydrated);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleCheckEmail = async () => {
-    resetMessages();
-    const trimmed = email.trim().toLowerCase();
-    if (!trimmed) {
-      setErrorMsg('Vui lòng nhập địa chỉ Email của bạn.');
+    if (loading || lockSeconds > 0) return;
+    const clean = email.trim().toLowerCase();
+    if (!clean) {
+      setError(t('auth.emailRequired'));
+      triggerShake();
+      return;
+    }
+    if (!isValidCompanyEmail(clean)) {
+      setError(t('auth.invalidCompanyEmail'));
+      triggerShake();
       return;
     }
 
+    setEmail(clean);
     setLoading(true);
-    const res = await checkEmployeeEmail(trimmed);
+    setError('');
+
+    const res = await apiPlatformCheckEmail(clean);
     setLoading(false);
 
-    if (!res.ok || !res.profile) {
-      setErrorMsg(res.msg || 'Tài khoản Email không tồn tại trên hệ thống.');
+    if (res.ok && res.data?.success) {
+      setStep('password');
       return;
     }
 
-    setCheckedProfile(res.profile);
-    setAvatarLoadError(false);
-    setPassword('');
-    setConfirmPassword('');
-    setOldPassword('');
-
-    if (res.hasPassword) {
-      setStep('LOGIN_PASSWORD');
-    } else {
-      setStep('CREATE_PASSWORD');
+    if (res.status === 429 && res.retryAfterSec) {
+      setLockSeconds(res.retryAfterSec);
     }
+    setError(resolvePlatformAuthError(res.status, res.error, lang, t));
+    triggerShake();
   };
 
-  // Bước 2a: Đăng nhập
   const handleLogin = async () => {
-    resetMessages();
+    if (loading || lockSeconds > 0) return;
     if (!password) {
-      setErrorMsg('Vui lòng nhập mật khẩu.');
+      setError(t('auth.passwordRequired'));
+      triggerShake();
       return;
     }
 
     setLoading(true);
-    const res = await loginWithPassword(email, password);
+    setError('');
+
+    const res = await apiPlatformLogin(email, password, remember);
     setLoading(false);
 
-    if (!res.ok) {
-      if (res.needCreate) {
-        setStep('CREATE_PASSWORD');
-        return;
-      }
-      setErrorMsg(res.msg || 'Mật khẩu không chính xác.');
+    if (res.ok && res.data?.success && res.data.user) {
+      await completeAuthenticatedFlow(res.data.user);
       return;
     }
 
-    if (res.profile && res.token) {
-      onLoginSuccess(res.token, res.profile, password);
+    if (res.status === 429 && res.retryAfterSec) {
+      setLockSeconds(res.retryAfterSec);
     }
+    setError(resolvePlatformAuthError(res.status, res.error, lang, t));
+    triggerShake();
   };
 
-  // Bước 2b: Khởi tạo mật khẩu lần đầu
-  const handleCreatePassword = async () => {
-    resetMessages();
-    if (password.length < 6) {
-      setErrorMsg('Mật khẩu phải có tối thiểu 6 ký tự.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setErrorMsg('Mật khẩu xác nhận không trùng khớp.');
-      return;
-    }
-
-    setLoading(true);
-    const res = await createFirstPassword(email, password, confirmPassword);
-    setLoading(false);
-
-    if (!res.ok || !res.profile || !res.token) {
-      setErrorMsg(res.msg || 'Không thể thiết lập mật khẩu. Vui lòng thử lại.');
-      return;
-    }
-
-    onLoginSuccess(res.token, res.profile, password);
+  const sendOtpForEmail = async () => {
+    const res = await apiPlatformRequestOtp(email);
+    return {
+      ok: Boolean(res.ok && res.data?.success),
+      status: res.status,
+      error: res.error,
+      retryAfterSec: res.retryAfterSec,
+    };
   };
 
-  // Bước 2c: Đổi mật khẩu
-  const handleChangePassword = async () => {
-    resetMessages();
-    if (!oldPassword) {
-      setErrorMsg('Vui lòng nhập mật khẩu hiện tại.');
-      return;
-    }
-    if (password.length < 6) {
-      setErrorMsg('Mật khẩu mới phải từ 6 ký tự trở lên.');
-      return;
-    }
-    if (password === oldPassword) {
-      setErrorMsg('Mật khẩu mới phải khác mật khẩu hiện tại.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setErrorMsg('Mật khẩu xác nhận không trùng khớp.');
+  const handleOpenSetup = async () => {
+    if (requestingOtp || loading || lockSeconds > 0) return;
+    setRequestingOtp(true);
+    setError('');
+    const res = await sendOtpForEmail();
+    setRequestingOtp(false);
+
+    if (res.ok) {
+      setSetupOpen(true);
       return;
     }
 
-    setLoading(true);
-    const res = await changeEmployeePassword(
-      email,
-      oldPassword,
-      password,
-      confirmPassword
-    );
-    setLoading(false);
-
-    if (!res.ok) {
-      setErrorMsg(res.msg || 'Không thể đổi mật khẩu.');
-      return;
+    if (res.status === 429 && res.retryAfterSec) {
+      setLockSeconds(res.retryAfterSec);
     }
-
-    setOldPassword('');
-    setConfirmPassword('');
-    setSuccessMsg('Đổi mật khẩu thành công! Đang đăng nhập...');
-
-    setTimeout(() => {
-      if (res.profile && res.token) {
-        onLoginSuccess(res.token, res.profile, password);
-      } else {
-        setStep('LOGIN_PASSWORD');
-      }
-    }, 700);
-  };
-
-  const handleBackToEmail = () => {
-    resetMessages();
-    setPassword('');
-    setConfirmPassword('');
-    setOldPassword('');
-    setStep('EMAIL');
-  };
-
-  const openChangePasswordStep = () => {
-    resetMessages();
-    setOldPassword('');
-    setPassword('');
-    setConfirmPassword('');
-    setStep('CHANGE_PASSWORD');
+    setError(resolvePlatformAuthError(res.status, res.error, lang, t));
+    triggerShake();
   };
 
   return (
-    <View style={styles.screenRoot}>
-      {/* Nền sáng hiện đại với dải màu mềm mại phía trên */}
+    <View style={[styles.root, { backgroundColor: tokens.background }]}>
+      {/* Nền Gradient AI */}
       <LinearGradient
-        colors={['#E0F2FE', '#EEF2FF', '#F8FAFC']}
+        colors={tokens.backgroundGradient}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
         style={StyleSheet.absoluteFillObject}
       />
-      <View style={styles.topDecorCircleLeft} />
-      <View style={styles.topDecorCircleRight} />
 
+      {/* Lưới nơ-ron SVG mờ đồng bộ LoginPage.tsx */}
+      <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
+        <Svg width="100%" height="100%">
+          <Defs>
+            <Pattern
+              id="nextsu-neural-grid"
+              width="48"
+              height="48"
+              patternUnits="userSpaceOnUse"
+            >
+              <Circle cx="2" cy="2" r="1.3" fill={tokens.gridDot} />
+              <Path
+                d="M 48 0 L 0 0 0 48"
+                fill="none"
+                stroke={tokens.gridLine}
+                strokeWidth="0.7"
+              />
+            </Pattern>
+          </Defs>
+          <Rect width="100%" height="100%" fill="url(#nextsu-neural-grid)" />
+        </Svg>
+      </View>
+
+      {/* Hai vầng sáng mờ góc màn hình */}
+      <View
+        pointerEvents="none"
+        style={[
+          styles.glowTopLeft,
+          { backgroundColor: tokens.glowPrimary },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.glowBottomRight,
+          { backgroundColor: tokens.glowTeal },
+        ]}
+      />
+
+      {/* Thanh trên cùng: Ngôn ngữ (VI | EN) + Giao diện (Light | Dark) */}
+      <View style={styles.topControlsRow}>
+        <View
+          accessibilityLabel={t('header.languageLabel')}
+          style={[
+            styles.langSegment,
+            {
+              backgroundColor: tokens.glassCardBg,
+              borderColor: tokens.border,
+            },
+          ]}
+        >
+          <Languages
+            size={14}
+            color={tokens.mutedForeground}
+            style={{ marginLeft: 6, marginRight: 4 }}
+          />
+          {(['vi', 'en'] as const).map((code) => {
+            const active = lang === code;
+            return (
+              <TouchableOpacity
+                key={code}
+                onPress={() => setLang(code)}
+                style={[
+                  styles.langChip,
+                  active && { backgroundColor: tokens.card },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.langChipText,
+                    {
+                      color: active ? tokens.primary : tokens.mutedForeground,
+                    },
+                  ]}
+                >
+                  {code.toUpperCase()}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        <TouchableOpacity
+          onPress={toggleDarkMode}
+          accessibilityLabel={t('header.toggleTheme')}
+          style={[
+            styles.themeToggleBtn,
+            {
+              backgroundColor: tokens.glassCardBg,
+              borderColor: tokens.border,
+            },
+          ]}
+        >
+          {darkMode ? (
+            <Sun size={16} color={tokens.foreground} />
+          ) : (
+            <Moon size={16} color={tokens.foreground} />
+          )}
+        </TouchableOpacity>
+      </View>
+
+      {/* Thân trang: 1 cột trên Mobile, 2 cột trên Desktop Web */}
       <KeyboardAvoidingView
-        style={styles.keyboardContainer}
+        style={styles.flexOne}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
@@ -230,872 +319,891 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <View style={styles.centerContainer}>
-            {/* Khối Logo chính */}
-            <View style={styles.logoHeader}>
-              <Image
-                source={require('../../assets/logo.png')}
-                style={styles.logoImage}
-                resizeMode="contain"
-              />
-            </View>
-
-            {/* Thẻ Form Đăng nhập tối giản, tinh tế */}
-            <View style={styles.card}>
-              {/* Tiêu đề từng bước */}
-              {step === 'EMAIL' && (
-                <View style={styles.headerBlock}>
-                  <Text style={styles.titleText}>Chào mừng trở lại</Text>
-                  <Text style={styles.subtitleText}>
-                    Nhập tài khoản Email của bạn để tiếp tục
-                  </Text>
-                </View>
-              )}
-
-              {step === 'LOGIN_PASSWORD' && (
-                <View style={styles.headerBlock}>
-                  {checkedProfile?.avatar && !avatarLoadError ? (
-                    <Image
-                      source={{ uri: checkedProfile.avatar }}
-                      style={styles.loginAvatarImg}
-                      onError={() => setAvatarLoadError(true)}
-                    />
-                  ) : (
-                    <View style={styles.loginAvatarFallback}>
-                      <Text style={styles.loginAvatarFallbackText}>
-                        {(checkedProfile?.name || email || 'U')
-                          .charAt(0)
-                          .toUpperCase()}
-                      </Text>
-                    </View>
-                  )}
-                  <Text style={styles.welcomeNameText}>
-                    Xin chào, {checkedProfile?.name || email.trim().toLowerCase()}
-                  </Text>
-                  <TouchableOpacity
-                    style={styles.emailPill}
-                    onPress={handleBackToEmail}
-                    activeOpacity={0.75}
-                  >
-                    <Text style={styles.emailPillText} numberOfLines={1}>
-                      {email.trim().toLowerCase()}
-                    </Text>
-                    <Ionicons name="sync-outline" size={14} color="#64748B" />
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {step === 'CREATE_PASSWORD' && (
-                <View style={styles.headerBlock}>
-                  {checkedProfile?.avatar && !avatarLoadError ? (
-                    <Image
-                      source={{ uri: checkedProfile.avatar }}
-                      style={styles.loginAvatarImg}
-                      onError={() => setAvatarLoadError(true)}
-                    />
-                  ) : (
-                    <View style={styles.loginAvatarFallback}>
-                      <Text style={styles.loginAvatarFallbackText}>
-                        {(checkedProfile?.name || email || 'U')
-                          .charAt(0)
-                          .toUpperCase()}
-                      </Text>
-                    </View>
-                  )}
-                  <Text style={styles.welcomeNameText}>
-                    Xin chào, {checkedProfile?.name || email.trim().toLowerCase()}
-                  </Text>
-                  <Text style={styles.subtitleText}>
-                    Thiết lập mật khẩu cho lần đăng nhập đầu tiên của bạn
-                  </Text>
-                </View>
-              )}
-
-              {step === 'CHANGE_PASSWORD' && (
-                <View style={styles.headerBlock}>
-                  {checkedProfile?.avatar && !avatarLoadError ? (
-                    <Image
-                      source={{ uri: checkedProfile.avatar }}
-                      style={styles.loginAvatarImg}
-                      onError={() => setAvatarLoadError(true)}
-                    />
-                  ) : (
-                    <View style={styles.loginAvatarFallback}>
-                      <Text style={styles.loginAvatarFallbackText}>
-                        {(checkedProfile?.name || email || 'U')
-                          .charAt(0)
-                          .toUpperCase()}
-                      </Text>
-                    </View>
-                  )}
-                  <Text style={styles.welcomeNameText}>
-                    Xin chào, {checkedProfile?.name || email.trim().toLowerCase()}
-                  </Text>
-                  <Text style={styles.subtitleText}>
-                    Nhập mật khẩu hiện tại và mật khẩu mới để cập nhật
-                  </Text>
-                </View>
-              )}
-
-              {/* Hộp báo lỗi / thành công */}
-              {errorMsg && (
-                <View style={styles.alertError}>
-                  <Ionicons name="alert-circle" size={18} color="#EF4444" />
-                  <Text style={styles.alertErrorText}>{errorMsg}</Text>
-                </View>
-              )}
-
-              {successMsg && (
-                <View style={styles.alertSuccess}>
-                  <Ionicons name="checkmark-circle" size={18} color="#10B981" />
-                  <Text style={styles.alertSuccessText}>{successMsg}</Text>
-                </View>
-              )}
-
-              {/* ================= BƯỚC 1: NHẬP EMAIL ================= */}
-              {step === 'EMAIL' && (
-                <View style={styles.formSection}>
-                  <Text style={styles.fieldLabel}>Tài khoản Email</Text>
+          <View
+            style={[
+              styles.mainGrid,
+              isWideDesktop && styles.mainGridDesktop,
+            ]}
+          >
+            {isWideDesktop && (
+              <View style={styles.desktopBrandCol}>
+                <View style={styles.brandBadgesRow}>
                   <View
                     style={[
-                      styles.inputBox,
-                      focusedField === 'email' && styles.inputBoxFocused,
+                      styles.fptPill,
+                      {
+                        backgroundColor: tokens.primarySoftBg,
+                        borderColor: tokens.primarySoftBorder,
+                      },
                     ]}
                   >
-                    <Ionicons
-                      name="mail-outline"
-                      size={20}
-                      color={focusedField === 'email' ? '#0066FF' : '#94A3B8'}
-                      style={styles.leftIcon}
+                    <Sparkles size={15} color={tokens.primary} />
+                    <Text
+                      style={[styles.fptPillText, { color: tokens.primary }]}
+                    >
+                      FPT Telecom
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.dividerVertical,
+                      { backgroundColor: tokens.border },
+                    ]}
+                  />
+                  <View
+                    style={[
+                      styles.logoBadgeDesktop,
+                      { borderColor: tokens.border },
+                    ]}
+                  >
+                    <Image
+                      source={require('../../assets/logo.png')}
+                      style={styles.logoImgDesktop}
+                      resizeMode="contain"
                     />
-                    <TextInput
-                      style={styles.inputControl}
-                      placeholder="ten.nhanvien@fpt.net"
-                      placeholderTextColor="#94A3B8"
-                      keyboardType="email-address"
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      value={email}
-                      onFocus={() => setFocusedField('email')}
-                      onBlur={() => setFocusedField(null)}
-                      onChangeText={(t) => {
-                        setEmail(t);
-                        resetMessages();
-                      }}
-                      onSubmitEditing={handleCheckEmail}
-                      returnKeyType="next"
+                  </View>
+                </View>
+
+                <Text
+                  style={[
+                    styles.desktopHeadline,
+                    { color: tokens.foreground },
+                  ]}
+                >
+                  {t('auth.brandTitle')}
+                </Text>
+                <Text
+                  style={[
+                    styles.desktopTagline,
+                    { color: tokens.mutedForeground },
+                  ]}
+                >
+                  {t('auth.brandTagline')}
+                </Text>
+              </View>
+            )}
+
+            {/* Thẻ kính mờ bo 20px */}
+            <View
+              style={[
+                styles.authCard,
+                {
+                  backgroundColor: tokens.glassCardBg,
+                  borderColor: tokens.glassCardBorder,
+                },
+              ]}
+            >
+              {/* Header thương hiệu gọn trên Mobile */}
+              {!isWideDesktop && (
+                <View style={styles.mobileBrandRow}>
+                  <View
+                    style={[
+                      styles.mobileFptBadge,
+                      {
+                        backgroundColor: tokens.primarySoftBg,
+                        borderColor: tokens.primarySoftBorder,
+                      },
+                    ]}
+                  >
+                    <Sparkles size={13} color={tokens.primary} />
+                    <Text
+                      style={[
+                        styles.mobileFptBadgeText,
+                        { color: tokens.primary },
+                      ]}
+                    >
+                      FPT Telecom
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.mobileLogoBox,
+                      { borderColor: tokens.border },
+                    ]}
+                  >
+                    <Image
+                      source={require('../../assets/logo.png')}
+                      style={styles.mobileLogoImg}
+                      resizeMode="contain"
                     />
-                    {email.length > 0 && (
-                      <TouchableOpacity
-                        onPress={() => setEmail('')}
-                        style={styles.iconActionBtn}
-                      >
-                        <Ionicons
-                          name="close-circle"
-                          size={18}
-                          color="#CBD5E1"
-                        />
-                      </TouchableOpacity>
-                    )}
+                  </View>
+                  <Text
+                    style={[
+                      styles.mobileBrandSub,
+                      { color: tokens.mutedForeground },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    NextSu AI • HCM-DNI
+                  </Text>
+                </View>
+              )}
+
+              {step === 'email' ? (
+                /* ==================== BƯỚC 1: EMAIL CÔNG TY ==================== */
+                <View>
+                  <Text
+                    style={[styles.stepTitle, { color: tokens.foreground }]}
+                  >
+                    {t('auth.emailTitle')}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.stepSubtitle,
+                      { color: tokens.mutedForeground },
+                    ]}
+                  >
+                    {t('auth.emailSubtitle')}
+                  </Text>
+
+                  {Boolean(error) && (
+                    <Animated.View
+                      style={[
+                        styles.errorAlert,
+                        {
+                          backgroundColor: tokens.errorBg,
+                          borderColor: tokens.errorBorder,
+                          transform: [{ translateX: shakeAnim }],
+                        },
+                      ]}
+                    >
+                      <AlertCircle
+                        size={16}
+                        color={tokens.errorText}
+                        style={styles.alertIcon}
+                      />
+                      <View style={styles.flexOne}>
+                        <Text
+                          style={[
+                            styles.errorAlertText,
+                            { color: tokens.errorText },
+                          ]}
+                        >
+                          {error}
+                        </Text>
+                        {lockSeconds > 0 && (
+                          <View style={styles.lockTimerRow}>
+                            <Clock size={12} color={tokens.errorText} />
+                            <Text
+                              style={[
+                                styles.lockTimerText,
+                                { color: tokens.errorText },
+                              ]}
+                            >
+                              {t('auth.lockCountdown', {
+                                time: formatCountdown(lockSeconds),
+                              })}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    </Animated.View>
+                  )}
+
+                  <View style={styles.fieldBlock}>
+                    <Text
+                      style={[styles.fieldLabel, { color: tokens.foreground }]}
+                    >
+                      {t('auth.emailLabel')}
+                    </Text>
+                    <View
+                      style={[
+                        styles.inputContainer,
+                        {
+                          backgroundColor: tokens.inputBg,
+                          borderColor:
+                            focusedField === 'email'
+                              ? tokens.primary
+                              : tokens.inputBorder,
+                        },
+                      ]}
+                    >
+                      <Mail size={16} color={tokens.mutedForeground} />
+                      <TextInput
+                        value={email}
+                        onChangeText={(v) => {
+                          setEmail(v);
+                          if (error) setError('');
+                        }}
+                        onFocus={() => setFocusedField('email')}
+                        onBlur={() => setFocusedField(null)}
+                        onSubmitEditing={handleCheckEmail}
+                        returnKeyType="next"
+                        keyboardType="email-address"
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        editable={!loading && lockSeconds <= 0}
+                        placeholder={t('auth.emailPlaceholder')}
+                        placeholderTextColor={tokens.mutedForeground}
+                        style={[styles.textInput, { color: tokens.foreground }]}
+                      />
+                    </View>
                   </View>
 
                   <TouchableOpacity
-                    activeOpacity={0.88}
-                    disabled={loading}
                     onPress={handleCheckEmail}
-                    style={styles.primaryBtnWrap}
+                    disabled={loading || lockSeconds > 0}
+                    activeOpacity={0.88}
+                    style={[
+                      styles.primaryButtonWrap,
+                      { opacity: loading || lockSeconds > 0 ? 0.6 : 1 },
+                    ]}
                   >
                     <LinearGradient
-                      colors={['#00B4FF', '#0066FF', '#6C3CE9']}
+                      colors={[tokens.primary, tokens.primaryGradientEnd]}
                       start={{ x: 0, y: 0 }}
                       end={{ x: 1, y: 0 }}
-                      style={styles.primaryBtnGradient}
+                      style={styles.primaryButtonGradient}
                     >
                       {loading ? (
-                        <ActivityIndicator color="#FFFFFF" size="small" />
+                        <>
+                          <ActivityIndicator
+                            size="small"
+                            color={tokens.primaryForeground}
+                          />
+                          <Text
+                            style={[
+                              styles.primaryButtonText,
+                              { color: tokens.primaryForeground },
+                            ]}
+                          >
+                            {t('auth.checkingBtn')}
+                          </Text>
+                        </>
                       ) : (
                         <>
-                          <Text style={styles.primaryBtnText}>Tiếp tục</Text>
-                          <Ionicons
-                            name="arrow-forward"
-                            size={18}
-                            color="#FFFFFF"
+                          <Text
+                            style={[
+                              styles.primaryButtonText,
+                              { color: tokens.primaryForeground },
+                            ]}
+                          >
+                            {t('auth.continueBtn')}
+                          </Text>
+                          <ArrowRight
+                            size={16}
+                            color={tokens.primaryForeground}
                           />
                         </>
                       )}
                     </LinearGradient>
                   </TouchableOpacity>
                 </View>
-              )}
-
-              {/* ================= BƯỚC 2A: ĐĂNG NHẬP ================= */}
-              {step === 'LOGIN_PASSWORD' && (
-                <View style={styles.formSection}>
-                  <View style={styles.labelRow}>
-                    <Text style={styles.fieldLabel}>Mật khẩu</Text>
-                    <TouchableOpacity onPress={openChangePasswordStep}>
-                      <Text style={styles.changePassLink}>Đổi mật khẩu?</Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  <View
-                    style={[
-                      styles.inputBox,
-                      focusedField === 'loginPass' && styles.inputBoxFocused,
-                    ]}
-                  >
-                    <Ionicons
-                      name="lock-closed-outline"
-                      size={20}
-                      color={
-                        focusedField === 'loginPass' ? '#0066FF' : '#94A3B8'
-                      }
-                      style={styles.leftIcon}
-                    />
-                    <TextInput
-                      style={styles.inputControl}
-                      placeholder="Nhập mật khẩu của bạn"
-                      placeholderTextColor="#94A3B8"
-                      secureTextEntry={!showPass}
-                      autoCapitalize="none"
-                      value={password}
-                      onFocus={() => setFocusedField('loginPass')}
-                      onBlur={() => setFocusedField(null)}
-                      onChangeText={(t) => {
-                        setPassword(t);
-                        resetMessages();
-                      }}
-                      onSubmitEditing={handleLogin}
-                      returnKeyType="done"
-                    />
-                    <TouchableOpacity
-                      onPress={() => setShowPass(!showPass)}
-                      style={styles.iconActionBtn}
-                    >
-                      <Ionicons
-                        name={showPass ? 'eye-off-outline' : 'eye-outline'}
-                        size={20}
-                        color="#64748B"
-                      />
-                    </TouchableOpacity>
-                  </View>
-
-                  <TouchableOpacity
-                    activeOpacity={0.88}
-                    disabled={loading}
-                    onPress={handleLogin}
-                    style={styles.primaryBtnWrap}
-                  >
-                    <LinearGradient
-                      colors={['#00B4FF', '#0066FF', '#6C3CE9']}
-                      start={{ x: 0, y: 0 }}
-                      end={{ x: 1, y: 0 }}
-                      style={styles.primaryBtnGradient}
-                    >
-                      {loading ? (
-                        <ActivityIndicator color="#FFFFFF" size="small" />
-                      ) : (
-                        <Text style={styles.primaryBtnText}>Đăng nhập</Text>
-                      )}
-                    </LinearGradient>
-                  </TouchableOpacity>
-
-                  <View style={styles.bottomActionsRow}>
-                    <TouchableOpacity
-                      style={styles.secondaryActionBtn}
-                      onPress={handleBackToEmail}
-                    >
-                      <Ionicons name="arrow-back" size={16} color="#475569" />
-                      <Text style={styles.secondaryActionText}>
-                        Tài khoản khác
+              ) : (
+                /* ==================== BƯỚC 2: NHẬP MẬT KHẨU ==================== */
+                <View>
+                  <View style={styles.passwordHeaderRow}>
+                    <View style={styles.passwordHeaderLeft}>
+                      <Text
+                        style={[styles.stepTitle, { color: tokens.foreground }]}
+                      >
+                        {t('auth.passwordTitle')}
                       </Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={styles.secondaryActionBtn}
-                      onPress={openChangePasswordStep}
-                    >
-                      <Ionicons name="key-outline" size={16} color="#0066FF" />
                       <Text
                         style={[
-                          styles.secondaryActionText,
-                          { color: '#0066FF' },
+                          styles.emailBadgeText,
+                          { color: tokens.mutedForeground },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {email}
+                      </Text>
+                    </View>
+
+                    <TouchableOpacity
+                      onPress={() => {
+                        setStep('email');
+                        setPassword('');
+                        setShowPwd(false);
+                        setError('');
+                        setLockSeconds(0);
+                      }}
+                      disabled={loading || requestingOtp}
+                      style={[
+                        styles.changeEmailBtn,
+                        {
+                          backgroundColor: tokens.inputBg,
+                          borderColor: tokens.border,
+                          opacity: loading || requestingOtp ? 0.5 : 1,
+                        },
+                      ]}
+                    >
+                      <ArrowLeft size={14} color={tokens.foreground} />
+                      <Text
+                        style={[
+                          styles.changeEmailBtnText,
+                          { color: tokens.foreground },
                         ]}
                       >
-                        Đổi mật khẩu
+                        {t('auth.changeEmailBtn')}
                       </Text>
                     </TouchableOpacity>
                   </View>
-                </View>
-              )}
 
-              {/* ================= BƯỚC 2B: TẠO MẬT KHẨU LẦN ĐẦU ================= */}
-              {step === 'CREATE_PASSWORD' && (
-                <View style={styles.formSection}>
-                  <Text style={styles.fieldLabel}>Mật khẩu mới</Text>
-                  <View
-                    style={[
-                      styles.inputBox,
-                      focusedField === 'newPass' && styles.inputBoxFocused,
-                    ]}
-                  >
-                    <Ionicons
-                      name="lock-closed-outline"
-                      size={20}
-                      color={focusedField === 'newPass' ? '#0066FF' : '#94A3B8'}
-                      style={styles.leftIcon}
-                    />
-                    <TextInput
-                      style={styles.inputControl}
-                      placeholder="Tối thiểu 6 ký tự"
-                      placeholderTextColor="#94A3B8"
-                      secureTextEntry={!showPass}
-                      autoCapitalize="none"
-                      value={password}
-                      onFocus={() => setFocusedField('newPass')}
-                      onBlur={() => setFocusedField(null)}
-                      onChangeText={(t) => {
-                        setPassword(t);
-                        resetMessages();
-                      }}
-                    />
-                    <TouchableOpacity
-                      onPress={() => setShowPass(!showPass)}
-                      style={styles.iconActionBtn}
+                  {Boolean(error) && (
+                    <Animated.View
+                      style={[
+                        styles.errorAlert,
+                        {
+                          backgroundColor: tokens.errorBg,
+                          borderColor: tokens.errorBorder,
+                          transform: [{ translateX: shakeAnim }],
+                        },
+                      ]}
                     >
-                      <Ionicons
-                        name={showPass ? 'eye-off-outline' : 'eye-outline'}
-                        size={20}
-                        color="#64748B"
+                      <AlertCircle
+                        size={16}
+                        color={tokens.errorText}
+                        style={styles.alertIcon}
                       />
-                    </TouchableOpacity>
+                      <View style={styles.flexOne}>
+                        <Text
+                          style={[
+                            styles.errorAlertText,
+                            { color: tokens.errorText },
+                          ]}
+                        >
+                          {error}
+                        </Text>
+                        {lockSeconds > 0 && (
+                          <View style={styles.lockTimerRow}>
+                            <Clock size={12} color={tokens.errorText} />
+                            <Text
+                              style={[
+                                styles.lockTimerText,
+                                { color: tokens.errorText },
+                              ]}
+                            >
+                              {t('auth.lockCountdown', {
+                                time: formatCountdown(lockSeconds),
+                              })}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    </Animated.View>
+                  )}
+
+                  <View style={styles.fieldBlock}>
+                    <Text
+                      style={[styles.fieldLabel, { color: tokens.foreground }]}
+                    >
+                      {t('auth.passwordLabel')}
+                    </Text>
+                    <View
+                      style={[
+                        styles.inputContainer,
+                        {
+                          backgroundColor: tokens.inputBg,
+                          borderColor:
+                            focusedField === 'password'
+                              ? tokens.primary
+                              : tokens.inputBorder,
+                        },
+                      ]}
+                    >
+                      <Lock size={16} color={tokens.mutedForeground} />
+                      <TextInput
+                        value={password}
+                        onChangeText={(v) => {
+                          setPassword(v);
+                          if (error) setError('');
+                        }}
+                        onFocus={() => setFocusedField('password')}
+                        onBlur={() => setFocusedField(null)}
+                        onSubmitEditing={handleLogin}
+                        returnKeyType="done"
+                        secureTextEntry={!showPwd}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        editable={!loading && lockSeconds <= 0}
+                        placeholder={t('auth.passwordPlaceholder')}
+                        placeholderTextColor={tokens.mutedForeground}
+                        style={[styles.textInput, { color: tokens.foreground }]}
+                      />
+                      <TouchableOpacity
+                        onPress={() => setShowPwd((s) => !s)}
+                        accessibilityLabel={
+                          showPwd
+                            ? t('auth.hidePassword')
+                            : t('auth.showPassword')
+                        }
+                        style={styles.eyeToggle}
+                      >
+                        {showPwd ? (
+                          <EyeOff size={16} color={tokens.mutedForeground} />
+                        ) : (
+                          <Eye size={16} color={tokens.mutedForeground} />
+                        )}
+                      </TouchableOpacity>
+                    </View>
                   </View>
 
-                  <Text style={[styles.fieldLabel, { marginTop: 14 }]}>
-                    Nhập lại mật khẩu
-                  </Text>
-                  <View
-                    style={[
-                      styles.inputBox,
-                      focusedField === 'confirmPass' && styles.inputBoxFocused,
-                    ]}
-                  >
-                    <Ionicons
-                      name="shield-checkmark-outline"
-                      size={20}
-                      color={
-                        focusedField === 'confirmPass' ? '#0066FF' : '#94A3B8'
-                      }
-                      style={styles.leftIcon}
-                    />
-                    <TextInput
-                      style={styles.inputControl}
-                      placeholder="Xác nhận mật khẩu mới"
-                      placeholderTextColor="#94A3B8"
-                      secureTextEntry={!showConfirmPass}
-                      autoCapitalize="none"
-                      value={confirmPassword}
-                      onFocus={() => setFocusedField('confirmPass')}
-                      onBlur={() => setFocusedField(null)}
-                      onChangeText={(t) => {
-                        setConfirmPassword(t);
-                        resetMessages();
-                      }}
-                      onSubmitEditing={handleCreatePassword}
-                      returnKeyType="done"
-                    />
+                  {/* Ghi nhớ đăng nhập & Tạo mật khẩu lần đầu / Quên mật khẩu */}
+                  <View style={styles.optionsRow}>
                     <TouchableOpacity
-                      onPress={() => setShowConfirmPass(!showConfirmPass)}
-                      style={styles.iconActionBtn}
+                      accessibilityRole="switch"
+                      accessibilityState={{ checked: remember }}
+                      onPress={() => setRemember((r) => !r)}
+                      activeOpacity={0.8}
+                      style={styles.rememberSwitchBtn}
                     >
-                      <Ionicons
-                        name={
-                          showConfirmPass ? 'eye-off-outline' : 'eye-outline'
-                        }
-                        size={20}
-                        color="#64748B"
-                      />
+                      <View
+                        style={[
+                          styles.switchTrack,
+                          {
+                            backgroundColor: remember
+                              ? tokens.primary
+                              : tokens.border,
+                          },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.switchThumb,
+                            {
+                              transform: [{ translateX: remember ? 16 : 2 }],
+                            },
+                          ]}
+                        />
+                      </View>
+                      <Text
+                        style={[
+                          styles.rememberLabel,
+                          { color: tokens.foreground },
+                        ]}
+                      >
+                        {t('auth.rememberMe')}
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      onPress={handleOpenSetup}
+                      disabled={loading || requestingOtp || lockSeconds > 0}
+                      style={[
+                        styles.forgotLinkBtn,
+                        {
+                          opacity:
+                            loading || requestingOtp || lockSeconds > 0
+                              ? 0.5
+                              : 1,
+                        },
+                      ]}
+                    >
+                      {requestingOtp && (
+                        <ActivityIndicator
+                          size="small"
+                          color={tokens.primary}
+                        />
+                      )}
+                      <Text
+                        style={[
+                          styles.forgotLinkText,
+                          { color: tokens.primary },
+                        ]}
+                      >
+                        {t('auth.firstTimeOrForgot')}
+                      </Text>
                     </TouchableOpacity>
                   </View>
 
                   <TouchableOpacity
+                    onPress={handleLogin}
+                    disabled={loading || lockSeconds > 0}
                     activeOpacity={0.88}
-                    disabled={loading}
-                    onPress={handleCreatePassword}
-                    style={styles.primaryBtnWrap}
+                    style={[
+                      styles.primaryButtonWrap,
+                      { opacity: loading || lockSeconds > 0 ? 0.6 : 1 },
+                    ]}
                   >
                     <LinearGradient
-                      colors={['#00B4FF', '#0066FF', '#6C3CE9']}
+                      colors={[tokens.primary, tokens.primaryGradientEnd]}
                       start={{ x: 0, y: 0 }}
                       end={{ x: 1, y: 0 }}
-                      style={styles.primaryBtnGradient}
+                      style={styles.primaryButtonGradient}
                     >
                       {loading ? (
-                        <ActivityIndicator color="#FFFFFF" size="small" />
+                        <>
+                          <ActivityIndicator
+                            size="small"
+                            color={tokens.primaryForeground}
+                          />
+                          <Text
+                            style={[
+                              styles.primaryButtonText,
+                              { color: tokens.primaryForeground },
+                            ]}
+                          >
+                            {t('auth.signingInBtn')}
+                          </Text>
+                        </>
                       ) : (
-                        <Text style={styles.primaryBtnText}>
-                          Hoàn tất & Đăng nhập
-                        </Text>
+                        <>
+                          <KeyRound
+                            size={16}
+                            color={tokens.primaryForeground}
+                          />
+                          <Text
+                            style={[
+                              styles.primaryButtonText,
+                              { color: tokens.primaryForeground },
+                            ]}
+                          >
+                            {t('auth.signInBtn')}
+                          </Text>
+                        </>
                       )}
                     </LinearGradient>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[styles.secondaryActionBtn, { marginTop: 16, alignSelf: 'center' }]}
-                    onPress={handleBackToEmail}
-                  >
-                    <Ionicons name="arrow-back" size={16} color="#475569" />
-                    <Text style={styles.secondaryActionText}>
-                      Quay lại bước nhập Email
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {/* ================= BƯỚC 2C: ĐỔI MẬT KHẨU ================= */}
-              {step === 'CHANGE_PASSWORD' && (
-                <View style={styles.formSection}>
-                  <Text style={styles.fieldLabel}>Mật khẩu hiện tại</Text>
-                  <View
-                    style={[
-                      styles.inputBox,
-                      focusedField === 'oldPass' && styles.inputBoxFocused,
-                    ]}
-                  >
-                    <Ionicons
-                      name="key-outline"
-                      size={20}
-                      color={focusedField === 'oldPass' ? '#0066FF' : '#94A3B8'}
-                      style={styles.leftIcon}
-                    />
-                    <TextInput
-                      style={styles.inputControl}
-                      placeholder="Nhập mật khẩu đang sử dụng"
-                      placeholderTextColor="#94A3B8"
-                      secureTextEntry={!showOldPass}
-                      autoCapitalize="none"
-                      value={oldPassword}
-                      onFocus={() => setFocusedField('oldPass')}
-                      onBlur={() => setFocusedField(null)}
-                      onChangeText={(t) => {
-                        setOldPassword(t);
-                        resetMessages();
-                      }}
-                    />
-                    <TouchableOpacity
-                      onPress={() => setShowOldPass(!showOldPass)}
-                      style={styles.iconActionBtn}
-                    >
-                      <Ionicons
-                        name={showOldPass ? 'eye-off-outline' : 'eye-outline'}
-                        size={20}
-                        color="#64748B"
-                      />
-                    </TouchableOpacity>
-                  </View>
-
-                  <Text style={[styles.fieldLabel, { marginTop: 14 }]}>
-                    Mật khẩu mới
-                  </Text>
-                  <View
-                    style={[
-                      styles.inputBox,
-                      focusedField === 'changeNewPass' &&
-                        styles.inputBoxFocused,
-                    ]}
-                  >
-                    <Ionicons
-                      name="lock-closed-outline"
-                      size={20}
-                      color={
-                        focusedField === 'changeNewPass' ? '#0066FF' : '#94A3B8'
-                      }
-                      style={styles.leftIcon}
-                    />
-                    <TextInput
-                      style={styles.inputControl}
-                      placeholder="Tối thiểu 6 ký tự"
-                      placeholderTextColor="#94A3B8"
-                      secureTextEntry={!showPass}
-                      autoCapitalize="none"
-                      value={password}
-                      onFocus={() => setFocusedField('changeNewPass')}
-                      onBlur={() => setFocusedField(null)}
-                      onChangeText={(t) => {
-                        setPassword(t);
-                        resetMessages();
-                      }}
-                    />
-                    <TouchableOpacity
-                      onPress={() => setShowPass(!showPass)}
-                      style={styles.iconActionBtn}
-                    >
-                      <Ionicons
-                        name={showPass ? 'eye-off-outline' : 'eye-outline'}
-                        size={20}
-                        color="#64748B"
-                      />
-                    </TouchableOpacity>
-                  </View>
-
-                  <Text style={[styles.fieldLabel, { marginTop: 14 }]}>
-                    Xác nhận mật khẩu mới
-                  </Text>
-                  <View
-                    style={[
-                      styles.inputBox,
-                      focusedField === 'changeConfirmPass' &&
-                        styles.inputBoxFocused,
-                    ]}
-                  >
-                    <Ionicons
-                      name="shield-checkmark-outline"
-                      size={20}
-                      color={
-                        focusedField === 'changeConfirmPass'
-                          ? '#0066FF'
-                          : '#94A3B8'
-                      }
-                      style={styles.leftIcon}
-                    />
-                    <TextInput
-                      style={styles.inputControl}
-                      placeholder="Nhập lại mật khẩu mới"
-                      placeholderTextColor="#94A3B8"
-                      secureTextEntry={!showConfirmPass}
-                      autoCapitalize="none"
-                      value={confirmPassword}
-                      onFocus={() => setFocusedField('changeConfirmPass')}
-                      onBlur={() => setFocusedField(null)}
-                      onChangeText={(t) => {
-                        setConfirmPassword(t);
-                        resetMessages();
-                      }}
-                      onSubmitEditing={handleChangePassword}
-                      returnKeyType="done"
-                    />
-                    <TouchableOpacity
-                      onPress={() => setShowConfirmPass(!showConfirmPass)}
-                      style={styles.iconActionBtn}
-                    >
-                      <Ionicons
-                        name={
-                          showConfirmPass ? 'eye-off-outline' : 'eye-outline'
-                        }
-                        size={20}
-                        color="#64748B"
-                      />
-                    </TouchableOpacity>
-                  </View>
-
-                  <TouchableOpacity
-                    activeOpacity={0.88}
-                    disabled={loading}
-                    onPress={handleChangePassword}
-                    style={styles.primaryBtnWrap}
-                  >
-                    <LinearGradient
-                      colors={['#00B4FF', '#0066FF', '#6C3CE9']}
-                      start={{ x: 0, y: 0 }}
-                      end={{ x: 1, y: 0 }}
-                      style={styles.primaryBtnGradient}
-                    >
-                      {loading ? (
-                        <ActivityIndicator color="#FFFFFF" size="small" />
-                      ) : (
-                        <Text style={styles.primaryBtnText}>
-                          Cập nhật mật khẩu
-                        </Text>
-                      )}
-                    </LinearGradient>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.secondaryActionBtn,
-                      { marginTop: 16, alignSelf: 'center' },
-                    ]}
-                    onPress={() => {
-                      resetMessages();
-                      setPassword('');
-                      setConfirmPassword('');
-                      setOldPassword('');
-                      setStep('LOGIN_PASSWORD');
-                    }}
-                  >
-                    <Ionicons name="arrow-back" size={16} color="#475569" />
-                    <Text style={styles.secondaryActionText}>
-                      Quay lại đăng nhập
-                    </Text>
                   </TouchableOpacity>
                 </View>
               )}
             </View>
-
-            <Text style={styles.copyrightText}>
-              © NextSu AI — FPT Telecom
-            </Text>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      {/* Hộp thoại Thiết lập mật khẩu lần đầu / Quên mật khẩu bằng OTP */}
+      <SetupPasswordModal
+        visible={setupOpen}
+        onClose={() => setSetupOpen(false)}
+        email={email}
+        remember={remember}
+        onResendOtp={sendOtpForEmail}
+        onSuccess={(user) => {
+          void completeAuthenticatedFlow(user);
+        }}
+      />
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  screenRoot: {
+  root: {
     flex: 1,
-    backgroundColor: '#F8FAFC',
+    overflow: 'hidden',
   },
-  topDecorCircleLeft: {
+  flexOne: {
+    flex: 1,
+  },
+  glowTopLeft: {
     position: 'absolute',
-    top: -120,
-    left: -80,
+    top: -96,
+    left: -96,
     width: 300,
     height: 300,
-    borderRadius: 150,
-    backgroundColor: 'rgba(0, 180, 255, 0.12)',
+    borderRadius: 999,
   },
-  topDecorCircleRight: {
+  glowBottomRight: {
     position: 'absolute',
-    top: -100,
-    right: -90,
-    width: 280,
-    height: 280,
-    borderRadius: 140,
-    backgroundColor: 'rgba(108, 60, 233, 0.1)',
+    bottom: -110,
+    right: -110,
+    width: 340,
+    height: 340,
+    borderRadius: 999,
   },
-  keyboardContainer: {
-    flex: 1,
+  topControlsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 8,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    zIndex: 10,
+  },
+  langSegment: {
+    height: AUTH_METRICS.topChipHeight,
+    borderRadius: AUTH_METRICS.chipRadius,
+    borderWidth: 1,
+    paddingHorizontal: 3,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  langChip: {
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  langChipText: {
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  themeToggleBtn: {
+    width: AUTH_METRICS.topChipHeight,
+    height: AUTH_METRICS.topChipHeight,
+    borderRadius: AUTH_METRICS.chipRadius,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   scrollContent: {
     flexGrow: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 28,
+    paddingHorizontal: 16,
+    paddingVertical: 24,
   },
-  centerContainer: {
+  mainGrid: {
     width: '100%',
-    maxWidth: 420,
+    maxWidth: AUTH_METRICS.cardMaxWidth,
     alignItems: 'center',
   },
-  logoHeader: {
-    width: '100%',
+  mainGridDesktop: {
+    maxWidth: 1040,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 40,
+  },
+  desktopBrandCol: {
+    flex: 1,
+    paddingRight: 16,
+  },
+  brandBadgesRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 22,
+    gap: 14,
+    marginBottom: 20,
   },
-  logoImage: {
-    width: 260,
-    height: 110,
-  },
-  card: {
-    width: '100%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 28,
-    paddingHorizontal: 26,
-    paddingVertical: 30,
+  fptPill: {
+    height: 40,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-    elevation: 8,
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.06,
-    shadowRadius: 24,
-  },
-  headerBlock: {
+    paddingHorizontal: 14,
+    flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 22,
+    gap: 8,
   },
-  titleText: {
-    fontSize: 23,
+  fptPillText: {
+    fontSize: 14,
     fontWeight: '800',
-    color: '#0F172A',
-    textAlign: 'center',
   },
-  loginAvatarImg: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    borderWidth: 2.5,
-    borderColor: '#0066FF',
-    backgroundColor: '#E2E8F0',
-    marginBottom: 12,
+  dividerVertical: {
+    width: 1,
+    height: 28,
   },
-  loginAvatarFallback: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: '#0066FF',
+  logoBadgeDesktop: {
+    height: 42,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 12,
   },
-  loginAvatarFallbackText: {
-    color: '#FFFFFF',
-    fontSize: 28,
+  logoImgDesktop: {
+    width: 84,
+    height: 30,
+  },
+  desktopHeadline: {
+    fontSize: 32,
+    fontWeight: '800',
+    lineHeight: 40,
+  },
+  desktopTagline: {
+    marginTop: 12,
+    fontSize: 15,
+    lineHeight: 23,
+    maxWidth: 500,
+  },
+  authCard: {
+    width: '100%',
+    maxWidth: AUTH_METRICS.cardMaxWidth,
+    borderRadius: AUTH_METRICS.cardRadius,
+    borderWidth: 1,
+    padding: 24,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 16 },
+    shadowOpacity: 0.14,
+    shadowRadius: 28,
+    elevation: 8,
+  },
+  mobileBrandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 18,
+    flexWrap: 'wrap',
+  },
+  mobileFptBadge: {
+    height: 28,
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  mobileFptBadgeText: {
+    fontSize: 11.5,
     fontWeight: '800',
   },
-  welcomeNameText: {
+  mobileLogoBox: {
+    height: 28,
+    paddingHorizontal: 6,
+    borderRadius: 7,
+    borderWidth: 1,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mobileLogoImg: {
+    width: 54,
+    height: 20,
+  },
+  mobileBrandSub: {
+    fontSize: 11,
+    fontWeight: '700',
+    marginLeft: 'auto',
+  },
+  stepTitle: {
     fontSize: 20,
     fontWeight: '800',
-    color: '#0F172A',
-    textAlign: 'center',
+    letterSpacing: -0.3,
   },
-  subtitleText: {
-    fontSize: 14,
-    color: '#64748B',
-    textAlign: 'center',
-    marginTop: 6,
-    lineHeight: 20,
+  stepSubtitle: {
+    marginTop: 4,
+    fontSize: 12.5,
+    lineHeight: 18,
   },
-  emailPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F1F5F9',
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 20,
-    marginTop: 10,
-    gap: 6,
-    maxWidth: '100%',
-  },
-  emailPillText: {
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#1E293B',
-    flexShrink: 1,
-  },
-  alertError: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FEF2F2',
-    borderWidth: 1,
-    borderColor: '#FECACA',
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    marginBottom: 16,
-    gap: 8,
-  },
-  alertErrorText: {
-    flex: 1,
-    fontSize: 13,
-    color: '#DC2626',
-    fontWeight: '600',
-  },
-  alertSuccess: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ECFDF5',
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    marginBottom: 16,
-    gap: 8,
-  },
-  alertSuccessText: {
-    flex: 1,
-    fontSize: 13,
-    color: '#059669',
-    fontWeight: '600',
-  },
-  formSection: {
-    width: '100%',
-  },
-  labelRow: {
+  passwordHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 8,
+    gap: 10,
+  },
+  passwordHeaderLeft: {
+    flex: 1,
+  },
+  emailBadgeText: {
+    marginTop: 2,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  changeEmailBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  changeEmailBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  errorAlert: {
+    marginTop: 14,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+  },
+  alertIcon: {
+    marginTop: 2,
+  },
+  errorAlertText: {
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  lockTimerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 4,
+  },
+  lockTimerText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  fieldBlock: {
+    marginTop: 16,
   },
   fieldLabel: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#334155',
-    marginBottom: 8,
+    marginBottom: 6,
   },
-  changePassLink: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0066FF',
-    marginBottom: 8,
-  },
-  inputBox: {
+  inputContainer: {
+    height: AUTH_METRICS.inputHeight,
+    borderRadius: AUTH_METRICS.controlRadius,
+    borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1.5,
-    borderColor: '#E2E8F0',
-    borderRadius: 16,
-    paddingHorizontal: 14,
-    height: 54,
+    paddingLeft: 13,
+    paddingRight: 10,
+    gap: 10,
   },
-  inputBoxFocused: {
-    backgroundColor: '#FFFFFF',
-    borderColor: '#0066FF',
-  },
-  leftIcon: {
-    marginRight: 10,
-  },
-  inputControl: {
+  textInput: {
     flex: 1,
+    fontSize: 14,
     height: '100%',
-    fontSize: 15,
-    color: '#0F172A',
-    fontWeight: '500',
   },
-  iconActionBtn: {
-    padding: 6,
+  eyeToggle: {
+    width: 30,
+    height: 30,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  primaryBtnWrap: {
-    marginTop: 22,
-    borderRadius: 16,
+  optionsRow: {
+    marginTop: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  rememberSwitchBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 3,
+  },
+  switchTrack: {
+    width: 36,
+    height: 20,
+    borderRadius: 999,
+    justifyContent: 'center',
+  },
+  switchThumb: {
+    width: 15,
+    height: 15,
+    borderRadius: 999,
+    backgroundColor: '#FFFFFF',
+  },
+  rememberLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  forgotLinkBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 3,
+  },
+  forgotLinkText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  primaryButtonWrap: {
+    marginTop: 16,
+    borderRadius: AUTH_METRICS.controlRadius,
     overflow: 'hidden',
-    elevation: 4,
-    shadowColor: '#0066FF',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
-    shadowRadius: 12,
   },
-  primaryBtnGradient: {
-    height: 54,
+  primaryButtonGradient: {
+    height: AUTH_METRICS.inputHeight,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
+    paddingHorizontal: 16,
   },
-  primaryBtnText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  bottomActionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 18,
-    paddingTop: 14,
-    borderTopWidth: 1,
-    borderTopColor: '#F1F5F9',
-  },
-  secondaryActionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingVertical: 4,
-  },
-  secondaryActionText: {
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#475569',
-  },
-  copyrightText: {
-    marginTop: 22,
-    fontSize: 12,
-    color: '#94A3B8',
-    fontWeight: '600',
+  primaryButtonText: {
+    fontSize: 14,
+    fontWeight: '800',
   },
 });

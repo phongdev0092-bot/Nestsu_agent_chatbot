@@ -1,13 +1,15 @@
 {
   "name": "fpt-telecom-portal",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "main": "index.ts",
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "build:web": "expo export -p web"
+    "build:web": "expo export -p web",
+    "test": "node scripts/test_mobile_auth.js",
+    "check:secrets": "node scripts/check_secrets.js"
   },
   "dependencies": {
     "@expo/metro-runtime": "~4.0.1",
@@ -19,6 +21,7 @@
     "expo-font": "~13.0.4",
     "expo-image-picker": "~16.0.6",
     "expo-linear-gradient": "~14.0.2",
+    "expo-secure-store": "~14.0.1",
     "expo-status-bar": "~2.0.0",
     "lucide-react-native": "^1.66.0",
     "react": "18.3.1",

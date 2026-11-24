@@ -5,9 +5,13 @@
 export const CONFIG = {
   APP_NAME: 'NextSu AI',
   APP_SUBTITLE: 'Cổng nhân viên & Trợ lý vận hành thông minh',
+  APP_VERSION: '2.0.0',
+  APP_VERSION_CODE: 2,
 
-  // Thời gian tự động ngắt phiên nếu không có thao tác trong app (2 tiếng = 120 phút = 7.200.000 ms)
-  INACTIVITY_TIMEOUT_MS: 2 * 60 * 60 * 1000,
+  // URL công khai của Backend Nền tảng NextSu Ai HCM-DNI (trên Web mặc định '' để đi cùng Origin qua Vercel;
+  // trên Native đọc từ EXPO_PUBLIC_API_BASE_URL lúc build APK phát hành, không chứa khóa bí mật)
+  PLATFORM_API_BASE_URL:
+    (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_API_BASE_URL) || '',
 
   // Sheet nhân sự: Cột E (5) = Họ Tên NV, Cột H (8) = Password, Cột K (11) = Email, Cột V (22) = Hình ảnh, Cột AD (30) = Roles
   EMPLOYEE_SHEET_ID: '17QLc9SlfpPPrR-d1R2BkBxA7DmCI5ZCuhmQffP5F6pY',

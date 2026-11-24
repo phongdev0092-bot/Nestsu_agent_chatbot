@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -12,236 +12,294 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { MD3LightTheme, PaperProvider } from 'react-native-paper';
-import { Clock } from 'lucide-react-native';
-import { AppIcon } from './src/components/AppIcon';
-
-const paperTheme = {
-  ...MD3LightTheme,
-  colors: {
-    ...MD3LightTheme.colors,
-    primary: '#0072FF',
-    secondaryContainer: '#DBEAFE',
-  },
-};
-import { CONFIG } from './src/config';
-import { LoginScreen } from './src/components/LoginScreen';
-import { HomeScreen } from './src/components/HomeScreen';
 import {
-  clearSavedSession,
-  EmployeeProfile,
-  getLastActiveTime,
-  getSavedSession,
-  recordLastActiveTime,
-} from './src/services/sheetAuthService';
+  MD3DarkTheme,
+  MD3LightTheme,
+  PaperProvider,
+} from 'react-native-paper';
+import { AppIcon, Clock } from './src/components/AppIcon';
+import { CONFIG } from './src/config';
+import {
+  AuthThemeProvider,
+  useAuthTheme,
+} from './src/contexts/AuthThemeContext';
+import { ForceUpdateScreen } from './src/components/ForceUpdateScreen';
+import { HomeScreen } from './src/components/HomeScreen';
+import { LoginScreen } from './src/components/LoginScreen';
+import {
+  apiPlatformCheckMe,
+  apiPlatformLogout,
+  apiPlatformRefreshIfNeeded,
+  checkAppVersionGate,
+  ForceUpdateInfo,
+  hydrateEmployeeProfileFromPlatformUser,
+  purgeLegacyPlaintextAuth,
+  setOnUnauthorizedListener,
+} from './src/services/platformAuthService';
+import { EmployeeProfile } from './src/services/sheetAuthService';
 
-/**
- * Màn hình gốc của ứng dụng Nextsu AI - FPT Telecom.
- * - Khi mở app: nạp font hệ thống và kiểm tra phiên đăng nhập đã lưu.
- * - Kiểm tra thời gian không thao tác (Inactivity Timeout): Quá 2 tiếng tự động ngắt phiên.
- * - Sau khi đăng nhập thành công: mở giao diện chính Native cho toàn bộ các tác vụ vận hành.
- */
-export default function App() {
+const SESSION_HEARTBEAT_INTERVAL_MS = 10 * 60 * 1000; // 10 phút kiểm tra & gia hạn trượt
+
+const AppShell: React.FC = () => {
+  const { darkMode, tokens, t } = useAuthTheme();
   const [initializing, setInitializing] = useState<boolean>(true);
-  const [token, setToken] = useState<string | null>(null);
+  const [forceUpdateInfo, setForceUpdateInfo] =
+    useState<ForceUpdateInfo | null>(null);
   const [profile, setProfile] = useState<EmployeeProfile | null>(null);
-  const [savedPassword, setSavedPassword] = useState<string | undefined>(
-    undefined
-  );
+  const [sessionExpiredNotice, setSessionExpiredNotice] =
+    useState<boolean>(false);
 
-  // Modal thông báo khi tự động ngắt phiên sau 2 tiếng không thao tác
-  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<boolean>(false);
+  const paperTheme = useMemo(() => {
+    const base = darkMode ? MD3DarkTheme : MD3LightTheme;
+    return {
+      ...base,
+      colors: {
+        ...base.colors,
+        primary: tokens.primary,
+        secondaryContainer: darkMode ? '#1E3A8A' : '#DBEAFE',
+      },
+    };
+  }, [darkMode, tokens.primary]);
 
-  // Mốc thời gian thao tác gần nhất (trong bộ nhớ RAM và ghi đĩa định kỳ)
-  const lastActiveRef = useRef<number>(Date.now());
-  const lastSavedToDiskRef = useRef<number>(0);
+  const bootstrapSession = useCallback(async () => {
+    setInitializing(true);
+    try {
+      // 1. Dọn dẹp triệt để dữ liệu mật khẩu plaintext từ phiên bản cũ (nếu còn sót)
+      await purgeLegacyPlaintextAuth();
 
-  // Hàm ghi nhận thao tác của người dùng
-  const updateActivity = () => {
-    const now = Date.now();
-    lastActiveRef.current = now;
-    if (now - lastSavedToDiskRef.current > 15000) {
-      lastSavedToDiskRef.current = now;
-      recordLastActiveTime();
+      // 2. Kiểm tra phiên bản APK tối thiểu từ GET /api/app/version
+      const gate = await checkAppVersionGate();
+      if (gate && gate.required) {
+        setForceUpdateInfo(gate);
+        setProfile(null);
+        return;
+      }
+      setForceUpdateInfo(null);
+
+      // 3. Khôi phục phiên đăng nhập hợp lệ từ Backend (/api/auth/me)
+      const user = await apiPlatformCheckMe();
+      if (user) {
+        const hydrated = await hydrateEmployeeProfileFromPlatformUser(user);
+        setProfile(hydrated);
+      } else {
+        setProfile(null);
+      }
+    } finally {
+      setInitializing(false);
     }
-  };
-
-  // Tự động ngắt phiên đăng nhập
-  const handleAutoLogout = async () => {
-    await clearSavedSession();
-    setToken(null);
-    setProfile(null);
-    setSavedPassword(undefined);
-    setSessionExpiredNotice(true);
-  };
-
-  // Khởi động ứng dụng và kiểm tra phiên đã lưu
-  useEffect(() => {
-    getSavedSession()
-      .then((session) => {
-        if (session && session.token && session.profile) {
-          lastActiveRef.current = Date.now();
-          lastSavedToDiskRef.current = Date.now();
-          recordLastActiveTime();
-          setToken(session.token);
-          setProfile(session.profile);
-          setSavedPassword(session.password);
-        }
-      })
-      .finally(() => setInitializing(false));
   }, []);
 
-  // Lắng nghe sự kiện thao tác toàn cục trên Web / PWA
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
-    const handleEvent = () => updateActivity();
-    window.addEventListener('touchstart', handleEvent, { passive: true });
-    window.addEventListener('click', handleEvent, { passive: true });
-    window.addEventListener('keydown', handleEvent, { passive: true });
-    window.addEventListener('scroll', handleEvent, { passive: true });
+    void bootstrapSession();
+  }, [bootstrapSession]);
 
+  // Tự động đăng xuất và thông báo khi Backend trả 401 (hết hạn phiên / thu hồi jti / đổi mật khẩu)
+  useEffect(() => {
+    setOnUnauthorizedListener(() => {
+      setProfile((prev) => {
+        if (prev) {
+          setSessionExpiredNotice(true);
+        }
+        return null;
+      });
+    });
     return () => {
-      window.removeEventListener('touchstart', handleEvent);
-      window.removeEventListener('click', handleEvent);
-      window.removeEventListener('keydown', handleEvent);
-      window.removeEventListener('scroll', handleEvent);
+      setOnUnauthorizedListener(null);
     };
   }, []);
 
-  // Đồng hồ định kỳ kiểm tra thời gian không thao tác (mỗi 10 giây khi đang đăng nhập)
+  // Gia hạn trượt Bearer / kiểm tra phiên khi mở lại ứng dụng từ chế độ nền
   useEffect(() => {
-    if (!token || !profile) return;
+    const sub = AppState.addEventListener('change', async (nextState) => {
+      if (nextState !== 'active') return;
 
-    recordLastActiveTime();
-
-    const interval = setInterval(() => {
-      const idleTime = Date.now() - lastActiveRef.current;
-      if (idleTime >= CONFIG.INACTIVITY_TIMEOUT_MS) {
-        handleAutoLogout();
+      const gate = await checkAppVersionGate();
+      if (gate && gate.required) {
+        setForceUpdateInfo(gate);
+        setProfile(null);
+        return;
       }
-    }, 10000);
 
-    return () => clearInterval(interval);
-  }, [token, profile]);
-
-  // Kiểm tra thời gian không thao tác khi người dùng mở lại app từ chạy nền / mở khóa màn hình
-  useEffect(() => {
-    if (!token || !profile) return;
-
-    const subscription = AppState.addEventListener('change', async (nextState) => {
-      if (nextState === 'active') {
-        const lastDisk = await getLastActiveTime();
-        const effectiveLast = Math.max(lastActiveRef.current, lastDisk);
-        if (effectiveLast > 0 && Date.now() - effectiveLast >= CONFIG.INACTIVITY_TIMEOUT_MS) {
-          handleAutoLogout();
-        } else {
-          updateActivity();
+      if (profile) {
+        const refreshedUser = await apiPlatformRefreshIfNeeded();
+        if (!refreshedUser) {
+          setProfile(null);
+          setSessionExpiredNotice(true);
         }
       }
     });
 
-    return () => subscription.remove();
-  }, [token, profile]);
+    return () => sub.remove();
+  }, [profile]);
 
-  const handleLoginSuccess = (
-    newToken: string,
-    newProfile: EmployeeProfile,
-    pwd?: string
-  ) => {
-    lastActiveRef.current = Date.now();
-    lastSavedToDiskRef.current = Date.now();
-    recordLastActiveTime();
-    setToken(newToken);
+  // Chu kỳ gia hạn trượt nhẹ mỗi 10 phút khi đang mở ứng dụng
+  useEffect(() => {
+    if (!profile) return;
+    const timer = setInterval(async () => {
+      const refreshedUser = await apiPlatformRefreshIfNeeded();
+      if (!refreshedUser) {
+        setProfile(null);
+        setSessionExpiredNotice(true);
+      }
+    }, SESSION_HEARTBEAT_INTERVAL_MS);
+
+    return () => clearInterval(timer);
+  }, [profile]);
+
+  const handleLoginSuccess = useCallback((newProfile: EmployeeProfile) => {
+    setSessionExpiredNotice(false);
     setProfile(newProfile);
-    setSavedPassword(pwd);
-  };
+  }, []);
 
-  const handleLogout = async () => {
-    await clearSavedSession();
-    setToken(null);
+  const handleLogout = useCallback(async () => {
+    await apiPlatformLogout();
     setProfile(null);
-    setSavedPassword(undefined);
-  };
+  }, []);
+
+  const isAuthSurface = initializing || Boolean(forceUpdateInfo) || !profile;
+  const topBarBg = isAuthSurface
+    ? tokens.background
+    : CONFIG.COLORS.STATUS_BAR_BG;
+  const statusBarStyle = isAuthSurface && !darkMode ? 'dark' : 'light';
 
   return (
-    <SafeAreaProvider>
-      <PaperProvider
-        theme={paperTheme}
-        settings={{
-          icon: (props) => (
-            <AppIcon
-              name={typeof props.name === 'string' ? props.name : 'info'}
-              size={props.size || 20}
-              color={props.color || '#0072FF'}
-            />
-          ),
-        }}
-      >
+    <PaperProvider
+      theme={paperTheme}
+      settings={{
+        icon: (props) => (
+          <AppIcon
+            name={typeof props.name === 'string' ? props.name : 'info'}
+            size={props.size || 20}
+            color={props.color || tokens.primary}
+          />
+        ),
+      }}
+    >
       <View
-        style={styles.statusBarBackground}
-        onStartShouldSetResponderCapture={() => {
-          updateActivity();
-          return false;
-        }}
-        onMoveShouldSetResponderCapture={() => {
-          updateActivity();
-          return false;
-        }}
+        style={[
+          styles.statusBarBackground,
+          { backgroundColor: topBarBg },
+        ]}
       >
         <StatusBar
-          style="light"
-          backgroundColor={CONFIG.COLORS.STATUS_BAR_BG}
+          style={statusBarStyle}
+          backgroundColor={topBarBg}
           translucent={false}
         />
         <SafeAreaView
-          style={styles.safeArea}
+          style={[styles.safeArea, { backgroundColor: topBarBg }]}
           edges={['top', 'left', 'right', 'bottom']}
         >
           {initializing ? (
-            <View style={styles.splashLoading}>
-              <ActivityIndicator size="large" color="#00C6FF" />
+            <View
+              style={[
+                styles.splashLoading,
+                { backgroundColor: tokens.background },
+              ]}
+            >
+              <ActivityIndicator size="large" color={tokens.primary} />
+              <Text
+                style={[
+                  styles.splashText,
+                  { color: tokens.mutedForeground },
+                ]}
+              >
+                {t('auth.checkingSession')}
+              </Text>
             </View>
-          ) : token && profile ? (
+          ) : forceUpdateInfo ? (
+            <ForceUpdateScreen
+              info={forceUpdateInfo}
+              onRetry={() => void bootstrapSession()}
+            />
+          ) : profile ? (
             <HomeScreen
-              token={token}
+              token=""
               profile={profile}
-              password={savedPassword}
               onLogout={handleLogout}
             />
           ) : (
             <LoginScreen onLoginSuccess={handleLoginSuccess} />
           )}
 
-          {/* Modal thông báo tự động đăng xuất do 2 tiếng không thao tác */}
+          {/* Thông báo phiên đã kết thúc / bị thu hồi */}
           <Modal
             visible={sessionExpiredNotice}
             animationType="fade"
             transparent
             onRequestClose={() => setSessionExpiredNotice(false)}
           >
-            <View style={styles.expiredModalOverlay}>
-              <View style={styles.expiredModalCard}>
-                <View style={styles.expiredIconCircle}>
-                  <Clock size={32} color="#DC2626" strokeWidth={2} />
+            <View
+              style={[
+                styles.expiredModalOverlay,
+                { backgroundColor: tokens.overlayBg },
+              ]}
+            >
+              <View
+                style={[
+                  styles.expiredModalCard,
+                  {
+                    backgroundColor: tokens.card,
+                    borderColor: tokens.border,
+                  },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.expiredIconCircle,
+                    { backgroundColor: tokens.errorBg },
+                  ]}
+                >
+                  <Clock size={28} color={tokens.errorText} strokeWidth={2} />
                 </View>
-                <Text style={styles.expiredModalTitle}>Phiên làm việc đã hết hạn</Text>
-                <Text style={styles.expiredModalDesc}>
-                  Bạn đã không có thao tác trong ứng dụng hơn 2 tiếng.{'\n\n'}
-                  Vì lý do bảo mật thông tin tài khoản, hệ thống đã tự động ngắt phiên đăng nhập. Vui lòng đăng nhập lại để tiếp tục.
+                <Text
+                  style={[
+                    styles.expiredModalTitle,
+                    { color: tokens.foreground },
+                  ]}
+                >
+                  {t('auth.sessionExpiredTitle')}
+                </Text>
+                <Text
+                  style={[
+                    styles.expiredModalDesc,
+                    { color: tokens.mutedForeground },
+                  ]}
+                >
+                  {t('auth.sessionExpiredDesc')}
                 </Text>
                 <TouchableOpacity
-                  style={styles.expiredModalBtn}
+                  style={[
+                    styles.expiredModalBtn,
+                    { backgroundColor: tokens.primary },
+                  ]}
                   onPress={() => setSessionExpiredNotice(false)}
                   activeOpacity={0.85}
                 >
-                  <Text style={styles.expiredModalBtnText}>Đăng nhập lại</Text>
+                  <Text
+                    style={[
+                      styles.expiredModalBtnText,
+                      { color: tokens.primaryForeground },
+                    ]}
+                  >
+                    {t('auth.sessionExpiredBtn')}
+                  </Text>
                 </TouchableOpacity>
               </View>
             </View>
           </Modal>
         </SafeAreaView>
       </View>
-      </PaperProvider>
+    </PaperProvider>
+  );
+};
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <AuthThemeProvider>
+        <AppShell />
+      </AuthThemeProvider>
     </SafeAreaProvider>
   );
 }
@@ -249,73 +307,69 @@ export default function App() {
 const styles = StyleSheet.create({
   statusBarBackground: {
     flex: 1,
-    backgroundColor: CONFIG.COLORS.STATUS_BAR_BG,
     paddingTop: Platform.OS === 'android' ? 0 : RNStatusBar.currentHeight,
   },
   safeArea: {
     flex: 1,
-    backgroundColor: CONFIG.COLORS.STATUS_BAR_BG,
   },
   splashLoading: {
     flex: 1,
-    backgroundColor: '#070F26',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 12,
+  },
+  splashText: {
+    fontSize: 13,
+    fontWeight: '600',
   },
   expiredModalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.7)',
     alignItems: 'center',
     justifyContent: 'center',
     padding: 24,
   },
   expiredModalCard: {
     width: '100%',
-    maxWidth: 360,
-    backgroundColor: '#FFFFFF',
+    maxWidth: 380,
     borderRadius: 20,
+    borderWidth: 1,
     padding: 24,
     alignItems: 'center',
     elevation: 10,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
+    shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.25,
-    shadowRadius: 10,
+    shadowRadius: 16,
   },
   expiredIconCircle: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    backgroundColor: '#FEE2E2',
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 16,
+    marginBottom: 14,
   },
   expiredModalTitle: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '800',
-    color: '#0F172A',
     textAlign: 'center',
-    marginBottom: 10,
+    marginBottom: 8,
   },
   expiredModalDesc: {
-    fontSize: 13.5,
-    color: '#475569',
+    fontSize: 13,
     textAlign: 'center',
     lineHeight: 20,
     marginBottom: 20,
   },
   expiredModalBtn: {
     width: '100%',
-    height: 48,
-    borderRadius: 14,
-    backgroundColor: '#0072FF',
+    height: 44,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   expiredModalBtnText: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '800',
   },
 });

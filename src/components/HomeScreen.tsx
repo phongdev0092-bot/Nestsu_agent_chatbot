@@ -36,11 +36,11 @@ import { CONFIG } from '../config';
 import { Alert } from '../utils/alert';
 import {
   callAppsScriptJsonApi,
-  changeEmployeePassword,
   EmployeeProfile,
   fetchActiveStaffList,
   StaffOption,
 } from '../services/sheetAuthService';
+import { ChangePasswordModal } from './ChangePasswordModal';
 import { ScheduleView } from './ScheduleView';
 import { UserProfileView } from './UserProfileView';
 import { BottomNavigation } from 'react-native-paper';
@@ -62,7 +62,6 @@ const hasVietnameseDiacritics = (str: string): boolean => {
 interface HomeScreenProps {
   token: string;
   profile: EmployeeProfile;
-  password?: string;
   onLogout: () => void;
 }
 
@@ -109,7 +108,6 @@ export interface TrackedRequest {
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   token,
   profile,
-  password,
   onLogout,
 }) => {
   const [activeTab, setActiveTab] = useState<ActiveTab>('HOME');
@@ -567,12 +565,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [selectedStaff, setSelectedStaff] = useState<StaffOption | null>(null);
   const [showStaffModal, setShowStaffModal] = useState<boolean>(false);
 
-  // Modal đổi mật khẩu
+  // Modal đổi mật khẩu đồng bộ nền tảng NextSu Ai HCM-DNI
   const [showChangePassModal, setShowChangePassModal] = useState<boolean>(false);
-  const [oldPassInput, setOldPassInput] = useState<string>('');
-  const [newPassInput, setNewPassInput] = useState<string>('');
-  const [confirmPassInput, setConfirmPassInput] = useState<string>('');
-  const [changingPass, setChangingPass] = useState<boolean>(false);
   const [avatarLoadError, setAvatarLoadError] = useState<boolean>(false);
 
   // States cho Thu Hồi Port
@@ -1106,7 +1100,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             Cổng Web Đồng Bộ
           </Text>
         </View>
-        <PortalWebView autoLoginEmail={profile.email} autoLoginPassword={password} />
+        <PortalWebView autoLoginEmail={profile.email} />
       </View>
     );
   }
@@ -2428,9 +2422,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           profile={profile}
           onLogout={onLogout}
           onChangePassword={() => {
-            setOldPassInput('');
-            setNewPassInput('');
-            setConfirmPassInput('');
             setShowChangePassModal(true);
           }}
         />
@@ -2591,92 +2582,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </View>
       </Modal>
 
-      {/* Modal Đổi mật khẩu */}
-      <Modal visible={showChangePassModal} animationType="fade" transparent>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Đổi mật khẩu</Text>
-              <TouchableOpacity onPress={() => setShowChangePassModal(false)}>
-                <Ionicons name="close" size={24} color="#0F172A" />
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.fieldLabel}>Mật khẩu hiện tại</Text>
-            <TextInput
-              style={styles.textInputField}
-              placeholder="Nhập mật khẩu cũ..."
-              placeholderTextColor="#94A3B8"
-              secureTextEntry
-              autoCapitalize="none"
-              value={oldPassInput}
-              onChangeText={setOldPassInput}
-            />
-
-            <Text style={styles.fieldLabel}>Mật khẩu mới</Text>
-            <TextInput
-              style={styles.textInputField}
-              placeholder="Tối thiểu 6 ký tự..."
-              placeholderTextColor="#94A3B8"
-              secureTextEntry
-              autoCapitalize="none"
-              value={newPassInput}
-              onChangeText={setNewPassInput}
-            />
-
-            <Text style={styles.fieldLabel}>Xác nhận mật khẩu mới</Text>
-            <TextInput
-              style={styles.textInputField}
-              placeholder="Nhập lại mật khẩu mới..."
-              placeholderTextColor="#94A3B8"
-              secureTextEntry
-              autoCapitalize="none"
-              value={confirmPassInput}
-              onChangeText={setConfirmPassInput}
-            />
-
-            <TouchableOpacity
-              activeOpacity={0.88}
-              disabled={changingPass}
-              onPress={async () => {
-                setChangingPass(true);
-                const res = await changeEmployeePassword(
-                  profile.email,
-                  oldPassInput,
-                  newPassInput,
-                  confirmPassInput
-                );
-                setChangingPass(false);
-                if (!res.ok) {
-                  Alert.alert('Lỗi', res.msg || 'Không thể đổi mật khẩu.');
-                  return;
-                }
-                setShowChangePassModal(false);
-                Alert.alert(
-                  'Thành công',
-                  'Mật khẩu của bạn đã được cập nhật thành công lên hệ thống!'
-                );
-              }}
-              style={styles.submitTaskBtn}
-            >
-              <LinearGradient
-                colors={['#00C6FF', '#0072FF', '#6C3CE9']}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 0 }}
-                style={styles.submitTaskGradient}
-              >
-                {changingPass ? (
-                  <ActivityIndicator color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.submitTaskBtnText}>
-                    Lưu mật khẩu mới
-                  </Text>
-                )}
-              </LinearGradient>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
+      {/* Hộp thoại Đổi mật khẩu dùng chung chuẩn nền tảng NextSu Ai HCM-DNI */}
+      <ChangePasswordModal
+        visible={showChangePassModal}
+        onClose={() => setShowChangePassModal(false)}
+        onSuccess={(msg) => {
+          Alert.alert('Thành công', msg);
+        }}
+      />
 
       {/* Modal xác nhận Xóa toàn bộ lịch sử */}
       <Modal
