@@ -3,11 +3,13 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -32,6 +34,8 @@ interface ScheduleViewProps {
  * - Chọn Ngày + CA1 / O (Off cả ngày) -> Kiểm tra trùng OFF trong Block -> Lưu đăng ký.
  */
 export const ScheduleView: React.FC<ScheduleViewProps> = ({ profile }) => {
+  const { width: winWidth } = useWindowDimensions();
+  const isCompactPhone = winWidth < 480;
   const now = new Date();
 
   const [thang, setThang] = useState<string>(String(now.getMonth() + 1));
@@ -192,7 +196,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ profile }) => {
                 </TouchableOpacity>
               </View>
             </View>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'space-between' }}>
               {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => {
                 const active = Number(thang) === m;
                 return (
@@ -204,16 +208,16 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ profile }) => {
                       handleLookup(m, Number(nam));
                     }}
                     style={{
-                      width: '22%',
-                      paddingVertical: 10,
-                      borderRadius: 12,
+                      width: '23.2%',
+                      paddingVertical: isCompactPhone ? 8 : 10,
+                      borderRadius: 10,
                       alignItems: 'center',
                       borderWidth: 1,
                       borderColor: active ? '#1D4ED8' : '#CBD5E1',
                       backgroundColor: active ? '#1D4ED8' : '#FFFFFF',
                     }}
                   >
-                    <Text style={{ fontWeight: '800', color: active ? '#FFFFFF' : '#334155' }}>T{m}</Text>
+                    <Text style={{ fontWeight: '800', fontSize: isCompactPhone ? 12.5 : 13.5, color: active ? '#FFFFFF' : '#334155' }}>T{m}</Text>
                   </TouchableOpacity>
                 );
               })}
@@ -228,6 +232,9 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ profile }) => {
             <Text style={styles.fieldLabel}>
               Lịch trực / off của Block "{blockData.block}" (Tháng {thang}/{nam})
             </Text>
+            <Text style={styles.tableSwipeHint}>
+              ← Vuốt ngang bảng bên dưới để xem đủ 31 ngày (chạm vào ngày để chọn nhanh) →
+            </Text>
 
             {blockData.lichBlock.length === 0 ? (
               <View style={styles.emptyTableBox}>
@@ -239,13 +246,20 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ profile }) => {
             ) : (
               <ScrollView
                 horizontal
+                nestedScrollEnabled
                 showsHorizontalScrollIndicator
                 style={styles.tableScroll}
               >
                 <View>
                   {/* Dòng tiêu đề bảng */}
                   <View style={styles.tableHeaderRow}>
-                    <View style={[styles.cell, styles.nameColHeader]}>
+                    <View
+                      style={[
+                        styles.cell,
+                        styles.nameColHeader,
+                        isCompactPhone && styles.nameColCompact,
+                      ]}
+                    >
                       <Text style={styles.headerCellText}>Họ và tên</Text>
                     </View>
                     {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
@@ -254,6 +268,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ profile }) => {
                         style={[
                           styles.cell,
                           styles.dayCol,
+                          isCompactPhone && styles.dayColCompact,
                           selectedDay === d && styles.selectedDayHeader,
                         ]}
                         onPress={() => setSelectedDay(d)}
@@ -276,7 +291,13 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ profile }) => {
                       key={`${nv.mail}_${rIdx}`}
                       style={[styles.tableRow, nv.isMe && styles.tableRowMe]}
                     >
-                      <View style={[styles.cell, styles.nameCol]}>
+                      <View
+                        style={[
+                          styles.cell,
+                          styles.nameCol,
+                          isCompactPhone && styles.nameColCompact,
+                        ]}
+                      >
                         <Text
                           style={[
                             styles.nameCellText,
@@ -297,6 +318,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ profile }) => {
                             style={[
                               styles.cell,
                               styles.dayCol,
+                              isCompactPhone && styles.dayColCompact,
                               isOff && styles.cellOff,
                               isCa1 && styles.cellCa1,
                             ]}
@@ -485,6 +507,8 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ profile }) => {
 const styles = StyleSheet.create({
   container: {
     width: '100%',
+    maxWidth: '100%',
+    minWidth: 0,
   },
   backBtn: {
     flexDirection: 'row',
@@ -606,18 +630,22 @@ const styles = StyleSheet.create({
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
-    padding: 16,
-    marginBottom: 14,
+    padding: 14,
+    marginBottom: 12,
     borderWidth: 1,
     borderColor: '#E2E8F0',
+    width: '100%',
+    maxWidth: '100%',
+    minWidth: 0,
+    overflow: 'hidden',
   },
   infoGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 14,
+    gap: 12,
   },
   infoCol: {
-    minWidth: '45%',
+    minWidth: '44%',
     flex: 1,
   },
   infoLabel: {
@@ -678,10 +706,21 @@ const styles = StyleSheet.create({
     color: '#64748B',
     lineHeight: 19,
   },
+  tableSwipeHint: {
+    fontSize: 11.5,
+    color: '#2563EB',
+    fontWeight: '600',
+    marginBottom: 8,
+  },
   tableScroll: {
     borderWidth: 1,
     borderColor: '#E2E8F0',
     borderRadius: 8,
+    width: '100%',
+    maxWidth: '100%',
+    ...(Platform.OS === 'web'
+      ? ({ overflowX: 'auto', WebkitOverflowScrolling: 'touch' } as any)
+      : null),
   },
   tableHeaderRow: {
     flexDirection: 'row',
@@ -713,8 +752,16 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     paddingHorizontal: 10,
   },
+  nameColCompact: {
+    width: 118,
+    paddingHorizontal: 8,
+  },
   dayCol: {
     width: 38,
+  },
+  dayColCompact: {
+    width: 34,
+    paddingHorizontal: 3,
   },
   selectedDayHeader: {
     backgroundColor: '#DBEAFE',

@@ -167,8 +167,12 @@ export const UserProfileView: React.FC<Props> = ({ token, profile, onChangePassw
   const isActive = String(data?.status || '').toLowerCase() === 'active';
 
   return (
-    <View style={{ flex: 1 }}>
-      <ScrollView contentContainerStyle={styles.content}>
+    <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+      <ScrollView
+        style={{ flex: 1, minHeight: 0 }}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+      >
         <Card style={styles.headerCard} mode="elevated">
           <Card.Content style={styles.headerContent}>
             {avatarUri ? (
@@ -334,7 +338,13 @@ export const UserProfileView: React.FC<Props> = ({ token, profile, onChangePassw
 
 const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  content: { padding: 16, paddingBottom: 32 },
+  content: {
+    padding: 14,
+    paddingBottom: 108,
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
+  },
   headerCard: { marginBottom: 12, backgroundColor: '#FFFFFF' },
   headerContent: { alignItems: 'center', paddingVertical: 14, paddingHorizontal: 12 },
   headerName: { marginTop: 10, fontWeight: '800', textAlign: 'center', fontSize: 20 },

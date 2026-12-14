@@ -880,10 +880,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+    minHeight: 0,
+    minWidth: 0,
     overflow: 'hidden',
   },
   flexOne: {
     flex: 1,
+    minHeight: 0,
   },
   glowTopLeft: {
     position: 'absolute',

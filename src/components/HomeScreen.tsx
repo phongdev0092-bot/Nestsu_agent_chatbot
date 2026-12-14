@@ -10,6 +10,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -30,6 +31,9 @@ import {
   FileCheck,
   Calendar,
   User,
+  Bell,
+  CheckCheck,
+  ClipboardCheck,
 } from './AppIcon';
 import * as ImagePicker from 'expo-image-picker';
 import { CONFIG } from '../config';
@@ -43,6 +47,7 @@ import {
 import { ChangePasswordModal } from './ChangePasswordModal';
 import { ScheduleView } from './ScheduleView';
 import { UserProfileView } from './UserProfileView';
+import { TaskAssignmentView } from './TaskAssignmentView';
 import { BottomNavigation } from 'react-native-paper';
 import { PortalWebView } from './PortalWebView';
 import { NetToolsView } from './NetToolsView';
@@ -52,6 +57,12 @@ import {
   getAutoFestivalTheme,
   HeaderThemeConfig,
 } from '../services/headerThemeService';
+import {
+  AppNotification,
+  fetchAssignedTasks,
+  fetchMyNotifications,
+  markNotificationRead,
+} from '../services/taskAssignmentService';
 
 const hasVietnameseDiacritics = (str: string): boolean => {
   return /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]/.test(
@@ -110,13 +121,87 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   profile,
   onLogout,
 }) => {
+  const { width: winWidth } = useWindowDimensions();
+  const isCompactMobile = winWidth < 400;
+  const isWideWeb = winWidth >= 768;
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('HOME');
-  const [mainTab, setMainTab] = useState<number>(0); // 0=Công việc, 1=Yêu cầu, 2=Lịch trực, 3=User
+  const [mainTab, setMainTab] = useState<number>(0); // 0=Công việc, 1=Nhận việc, 2=Yêu cầu, 3=Lịch trực, 4=User
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [history, setHistory] = useState<TrackedRequest[]>([]);
   const [isRefreshingStatus, setIsRefreshingStatus] = useState<boolean>(false);
   const historyRef = useRef<TrackedRequest[]>([]);
   historyRef.current = history;
+
+  // Giao / Nhận việc & Thông báo
+  const [assignedActiveCount, setAssignedActiveCount] = useState<number>(0);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [unreadNotifCount, setUnreadNotifCount] = useState<number>(0);
+  const [showNotifModal, setShowNotifModal] = useState<boolean>(false);
+  const [loadingNotifs, setLoadingNotifs] = useState<boolean>(false);
+
+  const refreshAssignmentsAndNotifs = useCallback(
+    async (withLoader = false) => {
+      if (withLoader) setLoadingNotifs(true);
+      try {
+        const [tasksRes, notifRes] = await Promise.all([
+          fetchAssignedTasks({
+            email: profile.email,
+            inside: profile.inside,
+            role: profile.role,
+            scope: 'mine',
+            token,
+          }),
+          fetchMyNotifications({ email: profile.email, token }),
+        ]);
+        if (tasksRes.ok) {
+          const activeCnt = tasksRes.items.filter(
+            (item) => item.tinhTrang === 'Đã giao' || item.tinhTrang === 'Đã nhận'
+          ).length;
+          setAssignedActiveCount(activeCnt);
+        }
+        if (notifRes.ok) {
+          setNotifications(notifRes.items);
+          setUnreadNotifCount(notifRes.unreadCount);
+        }
+      } finally {
+        if (withLoader) setLoadingNotifs(false);
+      }
+    },
+    [profile.email, profile.inside, profile.role, token]
+  );
+
+  useEffect(() => {
+    void refreshAssignmentsAndNotifs(false);
+    const timer = setInterval(() => {
+      void refreshAssignmentsAndNotifs(false);
+    }, 25000);
+    return () => clearInterval(timer);
+  }, [refreshAssignmentsAndNotifs]);
+
+  const handleOpenNotifModal = () => {
+    setShowNotifModal(true);
+    void refreshAssignmentsAndNotifs(true);
+  };
+
+  const handleTapNotification = async (item: AppNotification) => {
+    if (!item.daDoc && item.id) {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === item.id ? { ...n, daDoc: true } : n))
+      );
+      setUnreadNotifCount((prev) => Math.max(0, prev - 1));
+      await markNotificationRead({ email: profile.email, token, notifId: item.id });
+    }
+    setShowNotifModal(false);
+    setActiveTab('HOME');
+    setMainTab(1);
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, daDoc: true })));
+    setUnreadNotifCount(0);
+    await markNotificationRead({ email: profile.email, token, markAll: true });
+  };
 
   // Banner thông báo kết quả gửi yêu cầu thành công ở tab "Yêu cầu"
   const [successBanner, setSuccessBanner] = useState<{
@@ -584,25 +669,73 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [search360Result, setSearch360Result] = useState<any>(null);
   const [searching360, setSearching360] = useState<boolean>(false);
 
-  // Tải danh sách Tập Điểm từ Sheet (có lưu cache)
+  // Tải danh sách Tập Điểm từ Sheet (chỉ lấy cột A, loại bỏ cột phụ như ",HO" và làm sạch cache cũ)
+  const extractTapDiemCode = useCallback((rawLine: string): string => {
+    const trimmed = String(rawLine || '').trim();
+    if (!trimmed) return '';
+
+    let firstCol = '';
+    if (trimmed.startsWith('"')) {
+      let i = 1;
+      while (i < trimmed.length) {
+        if (trimmed[i] === '"') {
+          if (trimmed[i + 1] === '"') {
+            firstCol += '"';
+            i += 2;
+            continue;
+          }
+          break;
+        }
+        firstCol += trimmed[i];
+        i++;
+      }
+    } else {
+      const commaIdx = trimmed.indexOf(',');
+      firstCol = commaIdx >= 0 ? trimmed.slice(0, commaIdx) : trimmed;
+    }
+
+    const cleaned = firstCol
+      .split(',')[0]
+      .replace(/^["']+|["']+$/g, '')
+      .trim();
+    if (!cleaned) return '';
+
+    const lower = cleaned.toLowerCase();
+    if (
+      lower === 'tập điểm' ||
+      lower === 'tap diem' ||
+      lower === 'mã tập điểm' ||
+      lower === 'ten tap diem' ||
+      cleaned.startsWith('T?p')
+    ) {
+      return '';
+    }
+    return cleaned;
+  }, []);
+
   const loadTapDiemList = useCallback(async () => {
     try {
       const cached = await AsyncStorage.getItem('@nextsu_tap_diem_list');
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          setTapDiemList(parsed);
+          const cleanedCached = Array.from(
+            new Set(parsed.map((item) => extractTapDiemCode(String(item))).filter(Boolean))
+          );
+          if (cleanedCached.length > 0) {
+            setTapDiemList(cleanedCached);
+          }
         }
       }
       setLoadingTapDiem(true);
       const resp = await fetch(CONFIG.TAP_DIEM_CSV_URL);
       const text = await resp.text();
-      const lines = text
+      const codes = text
         .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter((l) => l && l !== 'Tập Điểm' && !l.startsWith('T?p'));
-      if (lines.length > 0) {
-        const unique = Array.from(new Set(lines));
+        .map((line) => extractTapDiemCode(line))
+        .filter(Boolean);
+      if (codes.length > 0) {
+        const unique = Array.from(new Set(codes));
         setTapDiemList(unique);
         await AsyncStorage.setItem('@nextsu_tap_diem_list', JSON.stringify(unique));
       }
@@ -611,7 +744,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     } finally {
       setLoadingTapDiem(false);
     }
-  }, []);
+  }, [extractTapDiemCode]);
 
   // Chủ đề Lễ hội Header (API + Lịch tự động trong năm)
   const [headerTheme, setHeaderTheme] = useState<HeaderThemeConfig>(getAutoFestivalTheme());
@@ -792,11 +925,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         return;
       }
     } else {
-      // Thu hồi Port theo Tập Điểm
+      // Cấp Port theo Tập Điểm & Port
       if (!selectedTapDiem) {
         Alert.alert(
           'Chưa chọn Tập Điểm',
-          'Vui lòng chạm để tìm và chọn Tập Điểm cần thu hồi Port.'
+          'Vui lòng chạm để tìm và chọn Tập Điểm cần cấp Port.'
         );
         return;
       }
@@ -846,7 +979,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     if (activeTab === 'RECALL_PORT' && selectedCause === 'Khác' && !otherCauseText.trim()) {
       Alert.alert(
         'Thiếu nội dung',
-        'Vui lòng điền rõ lý do nguyên nhân khác cho yêu cầu Thu Hồi Port.'
+        `Vui lòng điền rõ lý do nguyên nhân khác cho yêu cầu ${
+          recallSearchBy === 'TAP_DIEM' ? 'Cấp Port' : 'Thu Hồi Port'
+        }.`
       );
       return;
     }
@@ -881,7 +1016,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       setOtherCauseText('');
       // Tự động chuyển ngay lập tức sang tab "Yêu cầu"
       setActiveTab('HOME');
-      setMainTab(1);
+      setMainTab(2);
       setCurrentPage(1);
       setSuccessBanner({
         id: assignedId,
@@ -971,7 +1106,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         };
         break;
       case 'RECALL_PORT': {
-        taskLabel = 'Thu Hồi Port';
+        taskLabel = recallSearchBy === 'TAP_DIEM' ? 'Cấp Port' : 'Thu Hồi Port';
         const finalCause =
           selectedCause === 'Khác'
             ? `Khác: ${otherCauseText.trim()}`
@@ -1064,7 +1199,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
     // Gửi thành công -> Tự chuyển ngay lập tức sang tab "Yêu cầu đã gửi"
     setActiveTab('HOME');
-    setMainTab(1);
+    setMainTab(2);
     setCurrentPage(1);
 
     // Hiển thị banner thành công ở đầu tab "Yêu cầu"
@@ -1130,7 +1265,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         colors={headerTheme.gradientColors}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
-        style={styles.headerGradient}
+        style={[
+          styles.headerGradient,
+          isCompactMobile && styles.headerGradientCompact,
+        ]}
       >
         {/* Ảnh nền lễ hội (nếu có cấu hình từ API) */}
         {Boolean(headerTheme.backgroundImage) && (
@@ -1144,81 +1282,117 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {/* Hiệu ứng hoa rơi / tuyết rơi / pháo hoa theo lễ hội trong năm */}
         <FestiveHeaderOverlay particleType={headerTheme.particleType} count={16} />
 
-        <View style={styles.headerTopRow}>
-          <View style={styles.headerBrandRow}>
-            <View style={styles.miniLogoBadge}>
-              <Image
-                source={require('../../assets/logo.png')}
-                style={styles.miniLogoImg}
-                resizeMode="contain"
-              />
+        <View style={styles.headerInner}>
+          <View style={[styles.headerTopRow, isCompactMobile && styles.headerTopRowCompact]}>
+            <View style={styles.headerBrandRow}>
+              <View style={[styles.miniLogoBadge, isCompactMobile && styles.miniLogoBadgeCompact]}>
+                <Image
+                  source={require('../../assets/logo.png')}
+                  style={styles.miniLogoImg}
+                  resizeMode="contain"
+                />
+              </View>
+              <View>
+                <Text style={[styles.headerAppTitle, isCompactMobile && { fontSize: 16 }]}>
+                  NextSu AI
+                </Text>
+                <Text style={styles.headerAppSub}>FPT TELECOM PORTAL</Text>
+              </View>
             </View>
-            <View>
-              <Text style={styles.headerAppTitle}>NextSu AI</Text>
-              <Text style={styles.headerAppSub}>FPT TELECOM PORTAL</Text>
+
+            <View style={styles.headerRightActions}>
+              {/* Huy hiệu lễ hội nếu có */}
+              {Boolean(headerTheme.greetingBadge) && !isCompactMobile && (
+                <View style={styles.festiveBadge}>
+                  <Text style={styles.festiveBadgeText}>{headerTheme.greetingBadge}</Text>
+                </View>
+              )}
+
+              {/* Chuông thông báo Giao / Nhận Việc */}
+              <TouchableOpacity
+                style={styles.notifBellBtn}
+                onPress={handleOpenNotifModal}
+                activeOpacity={0.8}
+                accessibilityLabel="Thông báo"
+              >
+                <Bell size={19} color="#FFFFFF" strokeWidth={2.2} />
+                {unreadNotifCount > 0 && (
+                  <View style={styles.notifBellBadge}>
+                    <Text style={styles.notifBellBadgeText}>
+                      {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+                    </Text>
+                  </View>
+                )}
+              </TouchableOpacity>
             </View>
           </View>
 
-          {/* Huy hiệu lễ hội nếu có */}
-          {Boolean(headerTheme.greetingBadge) && (
-            <View style={styles.festiveBadge}>
-              <Text style={styles.festiveBadgeText}>{headerTheme.greetingBadge}</Text>
-            </View>
-          )}
-        </View>
-
-        {/* Thẻ chào mừng hiển thị Ảnh nhân viên (cột V) và "Xin chào, Họ và tên Nhân viên" (cột E) */}
-        <View style={styles.profileCard}>
-          {profile.avatar && !avatarLoadError ? (
-            <Image
-              source={{ uri: profile.avatar }}
-              style={styles.profileAvatarImg}
-              onError={() => setAvatarLoadError(true)}
-            />
-          ) : (
-            <View style={styles.profileAvatar}>
-              <Text style={styles.profileAvatarText}>
-                {profile.name
-                  ? profile.name.charAt(0).toUpperCase()
-                  : profile.email.charAt(0).toUpperCase()}
-              </Text>
-            </View>
-          )}
-          <View style={styles.profileInfo}>
-            <View style={styles.nameRoleRow}>
-              <Text style={styles.profileName}>
-                Xin chào, <Text style={styles.profileNameBold}>{profile.name || profile.email}</Text>
-              </Text>
+          {/* Thẻ chào mừng hiển thị Ảnh nhân viên (cột V) và "Xin chào, Họ và tên Nhân viên" (cột E) */}
+          <View style={[styles.profileCard, isCompactMobile && styles.profileCardCompact]}>
+            {profile.avatar && !avatarLoadError ? (
+              <Image
+                source={{ uri: profile.avatar }}
+                style={[
+                  styles.profileAvatarImg,
+                  isCompactMobile && styles.profileAvatarCompact,
+                ]}
+                onError={() => setAvatarLoadError(true)}
+              />
+            ) : (
               <View
                 style={[
-                  styles.roleBadge,
-                  profile.role === 'Admin' && styles.roleBadgeAdmin,
+                  styles.profileAvatar,
+                  isCompactMobile && styles.profileAvatarCompact,
                 ]}
               >
+                <Text style={styles.profileAvatarText}>
+                  {profile.name
+                    ? profile.name.charAt(0).toUpperCase()
+                    : profile.email.charAt(0).toUpperCase()}
+                </Text>
+              </View>
+            )}
+            <View style={styles.profileInfo}>
+              <View style={styles.nameRoleRow}>
                 <Text
+                  style={[styles.profileName, isCompactMobile && { fontSize: 13.5 }]}
+                  numberOfLines={1}
+                >
+                  Xin chào, <Text style={styles.profileNameBold}>{profile.name || profile.email}</Text>
+                </Text>
+                <View
                   style={[
-                    styles.roleBadgeText,
-                    profile.role === 'Admin' && styles.roleBadgeTextAdmin,
+                    styles.roleBadge,
+                    profile.role === 'Admin' && styles.roleBadgeAdmin,
                   ]}
                 >
-                  {profile.role}
-                </Text>
-              </View>
-            </View>
-
-            {/* Dòng Ngày/Giờ thực tế & Thời tiết (thay thế dòng email theo yêu cầu) */}
-            <View style={styles.headerMetaBox}>
-              <View style={styles.headerTimeRow}>
-                <Ionicons name="calendar-outline" size={13} color="#38BDF8" />
-                <Text style={styles.headerTimeText}>
-                  {currentDateTimeStr || 'Đang cập nhật...'}
-                </Text>
-              </View>
-              {Boolean(weatherInfo) && (
-                <View style={styles.headerWeatherRow}>
-                  <Text style={styles.headerWeatherText}>{weatherInfo}</Text>
+                  <Text
+                    style={[
+                      styles.roleBadgeText,
+                      profile.role === 'Admin' && styles.roleBadgeTextAdmin,
+                    ]}
+                  >
+                    {profile.role}
+                  </Text>
                 </View>
-              )}
+              </View>
+
+              {/* Dòng Ngày/Giờ thực tế & Thời tiết */}
+              <View style={styles.headerMetaBox}>
+                <View style={styles.headerTimeRow}>
+                  <Ionicons name="calendar-outline" size={12} color="#38BDF8" />
+                  <Text style={styles.headerTimeText} numberOfLines={1}>
+                    {currentDateTimeStr || 'Đang cập nhật...'}
+                  </Text>
+                </View>
+                {Boolean(weatherInfo) && (
+                  <View style={styles.headerWeatherRow}>
+                    <Text style={styles.headerWeatherText} numberOfLines={1}>
+                      {weatherInfo}
+                    </Text>
+                  </View>
+                )}
+              </View>
             </View>
           </View>
         </View>
@@ -1230,35 +1404,73 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           {/* Nội dung chính */}
           <ScrollView
             style={styles.bodyScroll}
-            contentContainerStyle={styles.bodyContent}
+            contentContainerStyle={[
+              styles.bodyContent,
+              isCompactMobile && styles.bodyContentCompact,
+            ]}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
+            <View style={styles.pageInner}>
             {activeTab === 'HOME' ? (
               <>
+                {/* Banner truy cập nhanh Giao / Nhận Việc */}
+                <TouchableOpacity
+                  style={styles.assignQuickBanner}
+                  activeOpacity={0.86}
+                  onPress={() => setMainTab(1)}
+                >
+                  <View style={styles.assignQuickIconBox}>
+                    <ClipboardCheck size={20} color="#FFFFFF" strokeWidth={2.3} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.assignQuickTitle}>Giao / Nhận Việc</Text>
+                    <Text style={styles.assignQuickSub} numberOfLines={1}>
+                      {assignedActiveCount > 0
+                        ? `Bạn có ${assignedActiveCount} việc cần nhận hoặc đang xử lý`
+                        : 'Xem đầu việc được giao & cập nhật kết quả xử lý'}
+                    </Text>
+                  </View>
+                  {assignedActiveCount > 0 ? (
+                    <View style={styles.assignQuickBadge}>
+                      <Text style={styles.assignQuickBadgeText}>{assignedActiveCount}</Text>
+                    </View>
+                  ) : (
+                    <Ionicons name="chevron-forward" size={18} color="#0066FF" />
+                  )}
+                </TouchableOpacity>
+
                 <Text style={styles.sectionTitle}>DANH MỤC TÁC VỤ VẬN HÀNH</Text>
 
-                <View style={styles.gridContainer}>
+                <View style={[styles.gridContainer, isCompactMobile && { gap: 8 }]}>
                   {/* 1. Bypass Công Suất */}
                   <TouchableOpacity
-                    style={styles.taskCard}
+                    style={[
+                      styles.taskCard,
+                      isCompactMobile && styles.taskCardCompact,
+                      isWideWeb && styles.taskCardWide,
+                    ]}
                     activeOpacity={0.85}
                     onPress={() => openTaskTab('BYPASS')}
                   >
                     <View style={[styles.taskIconBox, { backgroundColor: '#E0F2FE' }]}>
-                      <Zap size={26} color="#0284C7" strokeWidth={2.2} />
+                      <Zap size={24} color="#0284C7" strokeWidth={2.2} />
                     </View>
                     <Text style={styles.taskCardTitle}>Bypass Công Suất</Text>
                   </TouchableOpacity>
 
                   {/* 2. Bypass NT Mỹ Bảo */}
                   <TouchableOpacity
-                    style={styles.taskCard}
+                    style={[
+                      styles.taskCard,
+                      isCompactMobile && styles.taskCardCompact,
+                      isWideWeb && styles.taskCardWide,
+                    ]}
                     activeOpacity={0.85}
                     onPress={() => openTaskTab('MYBAE')}
                   >
                     <View style={[styles.taskIconBox, { backgroundColor: '#F3E8FF' }]}>
-                      <Camera size={26} color="#7C3AED" strokeWidth={2.2} />
+                      <Camera size={24} color="#7C3AED" strokeWidth={2.2} />
                     </View>
                     <Text style={styles.taskCardTitle}>Bypass NT Mỹ Bảo</Text>
                     <Text style={styles.taskCardDesc}>
@@ -1268,24 +1480,32 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
                   {/* 3. Phân Công Tay */}
                   <TouchableOpacity
-                    style={styles.taskCard}
+                    style={[
+                      styles.taskCard,
+                      isCompactMobile && styles.taskCardCompact,
+                      isWideWeb && styles.taskCardWide,
+                    ]}
                     activeOpacity={0.85}
                     onPress={() => openTaskTab('MANUAL')}
                   >
                     <View style={[styles.taskIconBox, { backgroundColor: '#DCFCE7' }]}>
-                      <Users size={26} color="#16A34A" strokeWidth={2.2} />
+                      <Users size={24} color="#16A34A" strokeWidth={2.2} />
                     </View>
                     <Text style={styles.taskCardTitle}>Phân Công Tay</Text>
                   </TouchableOpacity>
 
                   {/* 4. Tối Ưu Kênh Truyền */}
                   <TouchableOpacity
-                    style={styles.taskCard}
+                    style={[
+                      styles.taskCard,
+                      isCompactMobile && styles.taskCardCompact,
+                      isWideWeb && styles.taskCardWide,
+                    ]}
                     activeOpacity={0.85}
                     onPress={() => openTaskTab('SPAM')}
                   >
                     <View style={[styles.taskIconBox, { backgroundColor: '#FFE4E6' }]}>
-                      <Rocket size={26} color="#E11D48" strokeWidth={2.2} />
+                      <Rocket size={24} color="#E11D48" strokeWidth={2.2} />
                     </View>
                     <Text style={styles.taskCardTitle}>Tối Ưu Kênh Truyền</Text>
                     <Text style={styles.taskCardDesc}>
@@ -1295,32 +1515,44 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
                   {/* 5. Reset MAC */}
                   <TouchableOpacity
-                    style={styles.taskCard}
+                    style={[
+                      styles.taskCard,
+                      isCompactMobile && styles.taskCardCompact,
+                      isWideWeb && styles.taskCardWide,
+                    ]}
                     activeOpacity={0.85}
                     onPress={() => openTaskTab('RESETMAC')}
                   >
                     <View style={[styles.taskIconBox, { backgroundColor: '#E0E7FF' }]}>
-                      <RefreshCw size={26} color="#4F46E5" strokeWidth={2.2} />
+                      <RefreshCw size={24} color="#4F46E5" strokeWidth={2.2} />
                     </View>
                     <Text style={styles.taskCardTitle}>Reset MAC</Text>
                   </TouchableOpacity>
 
-                  {/* 6. Thu Hồi Port (Bình thường cho mọi nhân viên) */}
+                  {/* 6. Thu/Cấp Port (Bình thường cho mọi nhân viên) */}
                   <TouchableOpacity
-                    style={styles.taskCard}
+                    style={[
+                      styles.taskCard,
+                      isCompactMobile && styles.taskCardCompact,
+                      isWideWeb && styles.taskCardWide,
+                    ]}
                     activeOpacity={0.85}
                     onPress={() => openTaskTab('RECALL_PORT')}
                   >
                     <View style={[styles.taskIconBox, { backgroundColor: '#FEF3C7' }]}>
-                      <Network size={26} color="#D97706" strokeWidth={2.2} />
+                      <Network size={24} color="#D97706" strokeWidth={2.2} />
                     </View>
-                    <Text style={styles.taskCardTitle}>Thu Hồi Port</Text>
+                    <Text style={styles.taskCardTitle}>Thu/Cấp Port</Text>
                   </TouchableOpacity>
 
                   {/* 7. OSP (Chỉ hiển thị với Quyền Admin, User thường ẩn đi) */}
                   {profile.role === 'Admin' && (
                     <TouchableOpacity
-                      style={styles.taskCard}
+                      style={[
+                        styles.taskCard,
+                        isCompactMobile && styles.taskCardCompact,
+                        isWideWeb && styles.taskCardWide,
+                      ]}
                       activeOpacity={0.85}
                       onPress={() => openTaskTab('OSP')}
                     >
@@ -1329,7 +1561,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         <Text style={styles.adminCardBadgeText}>Admin</Text>
                       </View>
                       <View style={[styles.taskIconBox, { backgroundColor: '#FEE2E2' }]}>
-                        <Cpu size={26} color="#DC2626" strokeWidth={2.2} />
+                        <Cpu size={24} color="#DC2626" strokeWidth={2.2} />
                       </View>
                       <Text style={styles.taskCardTitle}>OSP</Text>
                       <Text style={styles.taskCardDesc}>Dành riêng Admin</Text>
@@ -1338,7 +1570,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
                   {/* 8. Tra Cứu 360 (Đang phát triển) */}
                   <TouchableOpacity
-                    style={styles.taskCard}
+                    style={[
+                      styles.taskCard,
+                      isCompactMobile && styles.taskCardCompact,
+                      isWideWeb && styles.taskCardWide,
+                    ]}
                     activeOpacity={0.85}
                     onPress={() => {
                       Alert.alert(
@@ -1351,7 +1587,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       <Text style={styles.devBadgeText}>Đang phát triển</Text>
                     </View>
                     <View style={[styles.taskIconBox, { backgroundColor: '#CCFBF1' }]}>
-                      <Search size={26} color="#0F766E" strokeWidth={2.2} />
+                      <Search size={24} color="#0F766E" strokeWidth={2.2} />
                     </View>
                     <Text style={styles.taskCardTitle}>Tra Cứu 360</Text>
                     <Text style={[styles.taskCardDesc, { color: '#D97706', fontWeight: '700' }]}>
@@ -1361,12 +1597,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
                   {/* 9. Đo Mạng NetTools (Ping, Traceroute, Nslookup) */}
                   <TouchableOpacity
-                    style={styles.taskCard}
+                    style={[
+                      styles.taskCard,
+                      isCompactMobile && styles.taskCardCompact,
+                      isWideWeb && styles.taskCardWide,
+                    ]}
                     activeOpacity={0.85}
                     onPress={() => openTaskTab('NET_TOOLS')}
                   >
                     <View style={[styles.taskIconBox, { backgroundColor: '#EFF6FF' }]}>
-                      <Activity size={26} color="#0072FF" strokeWidth={2.2} />
+                      <Activity size={24} color="#0072FF" strokeWidth={2.2} />
                     </View>
                     <Text style={styles.taskCardTitle}>Kiểm Tra Mạng</Text>
                     <Text style={styles.taskCardDesc}>
@@ -1395,15 +1635,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   {activeTab === 'MANUAL' && 'Yêu cầu Phân Công Tay'}
                   {activeTab === 'SPAM' && 'Yêu cầu Tối Ưu Kênh Truyền'}
                   {activeTab === 'RESETMAC' && 'Yêu cầu Reset MAC'}
-                  {activeTab === 'RECALL_PORT' && 'Yêu cầu Thu Hồi Port'}
+                  {activeTab === 'RECALL_PORT' && 'Yêu cầu Thu/Cấp Port'}
                   {activeTab === 'OSP' && 'Tác vụ OSP (Quyền Admin)'}
                   {activeTab === 'SEARCH_360' && 'Tra Cứu 360 (TSTC / Hợp Đồng)'}
                 </Text>
 
-                {/* Chọn phương thức cho Thu Hồi Port: SHD hoặc Tập Điểm */}
+                {/* Chọn loại yêu cầu cho Thu/Cấp Port: Thu Hồi Port (theo SHD) hoặc Cấp Port (theo Tập Điểm & Port) */}
                 {activeTab === 'RECALL_PORT' && (
                   <View style={{ marginBottom: 12 }}>
-                    <Text style={styles.fieldLabel}>TRA CỨU THU HỒI PORT THEO *</Text>
+                    <Text style={styles.fieldLabel}>CHỌN LOẠI YÊU CẦU *</Text>
                     <View style={styles.recallModeRow}>
                       <TouchableOpacity
                         style={[
@@ -1427,7 +1667,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                             recallSearchBy === 'SHD' && styles.recallModeBtnTextActive,
                           ]}
                         >
-                          Số Hợp Đồng (SHD)
+                          Thu Hồi Port
                         </Text>
                       </TouchableOpacity>
 
@@ -1453,7 +1693,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                             recallSearchBy === 'TAP_DIEM' && styles.recallModeBtnTextActive,
                           ]}
                         >
-                          Tập Điểm & Port
+                          Cấp Port
                         </Text>
                       </TouchableOpacity>
                     </View>
@@ -1844,7 +2084,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         </Text>
                         <TextInput
                           style={styles.textInputField}
-                          placeholder="Điền rõ lý do thu hồi port..."
+                          placeholder={
+                            recallSearchBy === 'TAP_DIEM'
+                              ? 'Điền rõ lý do cấp port...'
+                              : 'Điền rõ lý do thu hồi port...'
+                          }
                           placeholderTextColor="#94A3B8"
                           value={otherCauseText}
                           onChangeText={setOtherCauseText}
@@ -1999,6 +2243,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 )}
               </View>
             )}
+            </View>
           </ScrollView>
         </>
       )}
@@ -2006,9 +2251,33 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       {mainTab === 1 && (
         <ScrollView
           style={styles.bodyScroll}
-          contentContainerStyle={styles.bodyContent}
+          contentContainerStyle={[
+            styles.bodyContent,
+            isCompactMobile && styles.bodyContentCompact,
+          ]}
+          keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
+          <View style={styles.pageInner}>
+            <TaskAssignmentView
+              token={token}
+              profile={profile}
+              onTasksChanged={(cnt) => setAssignedActiveCount(cnt)}
+            />
+          </View>
+        </ScrollView>
+      )}
+
+      {mainTab === 2 && (
+        <ScrollView
+          style={styles.bodyScroll}
+          contentContainerStyle={[
+            styles.bodyContent,
+            isCompactMobile && styles.bodyContentCompact,
+          ]}
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.pageInner}>
           {/* Banner thông báo kết quả gửi yêu cầu thành công */}
           {successBanner && (
             <View style={styles.successBannerCard}>
@@ -2402,21 +2671,27 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               )}
             </>
           )}
-        </ScrollView>
-      )}
-
-      {mainTab === 2 && (
-        <ScrollView
-          style={styles.bodyScroll}
-          contentContainerStyle={styles.bodyContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          <ScheduleView profile={profile} />
+          </View>
         </ScrollView>
       )}
 
       {mainTab === 3 && (
+        <ScrollView
+          style={styles.bodyScroll}
+          contentContainerStyle={[
+            styles.bodyContent,
+            isCompactMobile && styles.bodyContentCompact,
+          ]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.pageInner}>
+            <ScheduleView profile={profile} />
+          </View>
+        </ScrollView>
+      )}
+
+      {mainTab === 4 && (
         <UserProfileView
           token={token}
           profile={profile}
@@ -2429,10 +2704,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       {/* ===== Thanh Tab dưới (Material Design) ===== */}
       <BottomNavigation.Bar
+        compact={winWidth < 480}
         navigationState={{
           index: mainTab,
           routes: [
             { key: 'work', title: 'Công việc', focusedIcon: 'briefcase', unfocusedIcon: 'briefcase-outline' },
+            {
+              key: 'assigned',
+              title: 'Nhận việc',
+              focusedIcon: 'clipboard-check',
+              unfocusedIcon: 'clipboard-check-outline',
+              badge: assignedActiveCount || undefined,
+            },
             {
               key: 'requests',
               title: 'Yêu cầu',
@@ -2445,27 +2728,126 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           ],
         }}
         renderIcon={({ route, focused, color }) => {
+          const iconSize = isCompactMobile ? 20 : 22;
           if (route.key === 'work') {
-            return <Briefcase size={22} color={color} strokeWidth={focused ? 2.5 : 2} />;
+            return <Briefcase size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
+          } else if (route.key === 'assigned') {
+            return <ClipboardCheck size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
           } else if (route.key === 'requests') {
-            return <FileCheck size={22} color={color} strokeWidth={focused ? 2.5 : 2} />;
+            return <FileCheck size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
           } else if (route.key === 'schedule') {
-            return <Calendar size={22} color={color} strokeWidth={focused ? 2.5 : 2} />;
+            return <Calendar size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
           } else if (route.key === 'user') {
-            return <User size={22} color={color} strokeWidth={focused ? 2.5 : 2} />;
+            return <User size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
           }
-          return <Briefcase size={22} color={color} strokeWidth={2} />;
+          return <Briefcase size={iconSize} color={color} strokeWidth={2} />;
         }}
         onTabPress={({ route }) => {
-          const idx = ['work', 'requests', 'schedule', 'user'].indexOf(route.key);
+          const idx = ['work', 'assigned', 'requests', 'schedule', 'user'].indexOf(route.key);
           if (idx === 0 && mainTab === 0) setActiveTab('HOME');
           setMainTab(idx);
-          if (idx === 1) reloadAllStatuses(true);
+          if (idx === 1) void refreshAssignmentsAndNotifs(false);
+          if (idx === 2) reloadAllStatuses(true);
         }}
         activeColor="#0072FF"
         inactiveColor="#64748B"
-        style={{ backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: '#E2E8F0' }}
+        style={{
+          backgroundColor: '#FFFFFF',
+          borderTopWidth: 1,
+          borderTopColor: '#E2E8F0',
+          flexShrink: 0,
+        }}
       />
+
+      {/* Modal Trung tâm Thông báo (Giao / Nhận Việc) */}
+      <Modal
+        visible={showNotifModal}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setShowNotifModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Bell size={20} color="#0072FF" />
+                <Text style={styles.modalTitle}>
+                  Thông báo ({unreadNotifCount} mới)
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                {unreadNotifCount > 0 && (
+                  <TouchableOpacity
+                    style={styles.notifReadAllBtn}
+                    onPress={() => void handleMarkAllNotificationsRead()}
+                  >
+                    <CheckCheck size={14} color="#0066FF" />
+                    <Text style={styles.notifReadAllText}>Đọc hết</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity onPress={() => setShowNotifModal(false)}>
+                  <Ionicons name="close" size={24} color="#0F172A" />
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {loadingNotifs && notifications.length === 0 ? (
+              <View style={{ padding: 28, alignItems: 'center' }}>
+                <ActivityIndicator size="small" color="#0072FF" />
+                <Text style={{ marginTop: 8, fontSize: 13, color: '#64748B' }}>
+                  Đang tải thông báo...
+                </Text>
+              </View>
+            ) : notifications.length === 0 ? (
+              <View style={{ padding: 28, alignItems: 'center', gap: 6 }}>
+                <Bell size={32} color="#CBD5E1" />
+                <Text style={{ fontSize: 13.5, fontWeight: '700', color: '#475569' }}>
+                  Chưa có thông báo nào
+                </Text>
+                <Text style={{ fontSize: 12, color: '#94A3B8', textAlign: 'center' }}>
+                  Thông báo khi có việc mới hoặc cập nhật xử lý sẽ hiển thị tại đây.
+                </Text>
+              </View>
+            ) : (
+              <ScrollView style={{ maxHeight: 400 }} showsVerticalScrollIndicator={false}>
+                {notifications.map((n, i) => (
+                  <TouchableOpacity
+                    key={n.id || `${n.maViec}_${i}`}
+                    style={[
+                      styles.notifItemRow,
+                      !n.daDoc && styles.notifItemUnread,
+                    ]}
+                    activeOpacity={0.78}
+                    onPress={() => void handleTapNotification(n)}
+                  >
+                    <View style={styles.notifItemTop}>
+                      <Text
+                        style={[
+                          styles.notifItemTag,
+                          n.loai === 'DA_XU_LY'
+                            ? styles.notifTagDone
+                            : n.loai === 'DA_NHAN'
+                            ? styles.notifTagAccepted
+                            : styles.notifTagNew,
+                        ]}
+                      >
+                        {n.loai === 'DA_XU_LY'
+                          ? 'Đã xử lý'
+                          : n.loai === 'DA_NHAN'
+                          ? 'Đã nhận'
+                          : 'Việc mới'}
+                      </Text>
+                      <Text style={styles.notifItemTime}>{n.thoiGian}</Text>
+                    </View>
+                    <Text style={styles.notifItemTitle}>{n.tieuDe}</Text>
+                    <Text style={styles.notifItemBody}>{n.noiDung}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
 
       {/* Modal tìm chọn Nhân viên cho Phân Công Tay */}
       <Modal visible={showStaffModal} animationType="slide" transparent>
@@ -2674,23 +3056,44 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 const styles = StyleSheet.create({
   flexOne: {
     flex: 1,
+    minHeight: 0,
   },
   container: {
     flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    width: '100%',
+    overflow: 'hidden',
     backgroundColor: '#F4F7FE',
   },
   headerGradient: {
     paddingHorizontal: 18,
-    paddingTop: 14,
-    paddingBottom: 18,
-    borderBottomLeftRadius: 24,
-    borderBottomRightRadius: 24,
+    paddingTop: 12,
+    paddingBottom: 14,
+    borderBottomLeftRadius: 22,
+    borderBottomRightRadius: 22,
+    flexShrink: 0,
+  },
+  headerGradientCompact: {
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 10,
+    borderBottomLeftRadius: 18,
+    borderBottomRightRadius: 18,
+  },
+  headerInner: {
+    width: '100%',
+    maxWidth: 960,
+    alignSelf: 'center',
   },
   headerTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 14,
+    marginBottom: 10,
+  },
+  headerTopRowCompact: {
+    marginBottom: 8,
   },
   headerBrandRow: {
     flexDirection: 'row',
@@ -2698,13 +3101,18 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   miniLogoBadge: {
-    width: 44,
-    height: 36,
+    width: 40,
+    height: 34,
     borderRadius: 10,
     backgroundColor: '#FFFFFF',
     padding: 3,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  miniLogoBadgeCompact: {
+    width: 34,
+    height: 28,
+    borderRadius: 8,
   },
   miniLogoImg: {
     width: '100%',
@@ -2712,19 +3120,49 @@ const styles = StyleSheet.create({
   },
   headerAppTitle: {
     color: '#FFFFFF',
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '800',
   },
   headerAppSub: {
     color: '#38BDF8',
-    fontSize: 10,
+    fontSize: 9.5,
     fontWeight: '700',
-    letterSpacing: 0.8,
+    letterSpacing: 0.7,
   },
   headerRightActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  notifBellBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  notifBellBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -3,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#EF4444',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  notifBellBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 9.5,
+    fontWeight: '900',
   },
   changePassBtn: {
     flexDirection: 'row',
@@ -2764,26 +3202,36 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.12)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.2)',
-    borderRadius: 16,
-    padding: 12,
+    borderRadius: 14,
+    padding: 10,
+  },
+  profileCardCompact: {
+    padding: 8,
+    borderRadius: 12,
   },
   profileAvatar: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: '#00C6FF',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 12,
+    marginRight: 10,
   },
   profileAvatarImg: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     borderWidth: 2,
     borderColor: '#00C6FF',
     backgroundColor: '#1E293B',
-    marginRight: 12,
+    marginRight: 10,
+  },
+  profileAvatarCompact: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    marginRight: 8,
   },
   profileAvatarText: {
     color: '#070F26',
@@ -2869,29 +3317,162 @@ const styles = StyleSheet.create({
   },
   bodyScroll: {
     flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    width: '100%',
   },
   bodyContent: {
-    padding: 18,
-    paddingBottom: 36,
+    padding: 16,
+    paddingBottom: 108,
+  },
+  bodyContentCompact: {
+    padding: 12,
+    paddingBottom: 102,
+  },
+  pageInner: {
+    width: '100%',
+    maxWidth: 960,
+    alignSelf: 'center',
+    minWidth: 0,
+  },
+  assignQuickBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 12,
+    borderWidth: 1.5,
+    borderColor: '#BFDBFE',
+    marginBottom: 14,
+    gap: 10,
+    shadowColor: '#0066FF',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  assignQuickIconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#0066FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  assignQuickTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  assignQuickSub: {
+    fontSize: 11.5,
+    color: '#475569',
+    marginTop: 1,
+  },
+  assignQuickBadge: {
+    minWidth: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#EF4444',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  assignQuickBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '900',
+  },
+  notifReadAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    gap: 4,
+  },
+  notifReadAllText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#0066FF',
+  },
+  notifItemRow: {
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
+    marginBottom: 8,
+  },
+  notifItemUnread: {
+    backgroundColor: '#EFF6FF',
+    borderColor: '#93C5FD',
+  },
+  notifItemTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+    gap: 8,
+  },
+  notifItemTag: {
+    fontSize: 10,
+    fontWeight: '800',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    overflow: 'hidden',
+  },
+  notifTagNew: {
+    backgroundColor: '#FEF3C7',
+    color: '#B45309',
+  },
+  notifTagAccepted: {
+    backgroundColor: '#DBEAFE',
+    color: '#1D4ED8',
+  },
+  notifTagDone: {
+    backgroundColor: '#D1FAE5',
+    color: '#047857',
+  },
+  notifItemTime: {
+    fontSize: 11,
+    color: '#64748B',
+  },
+  notifItemTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  notifItemBody: {
+    fontSize: 12.5,
+    color: '#475569',
+    marginTop: 2,
+    lineHeight: 17,
   },
   sectionTitle: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '800',
     color: '#475569',
-    letterSpacing: 0.8,
-    marginBottom: 12,
+    letterSpacing: 0.7,
+    marginBottom: 10,
   },
   gridContainer: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'space-between',
-    gap: 12,
+    gap: 10,
   },
   taskCard: {
-    width: '48%',
+    width: '48.2%',
     backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 16,
+    borderRadius: 16,
+    padding: 14,
     borderWidth: 1,
     borderColor: '#E2E8F0',
     elevation: 2,
@@ -2899,9 +3480,18 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.05,
     shadowRadius: 6,
-    minHeight: 112,
+    minHeight: 104,
     justifyContent: 'flex-start',
     position: 'relative',
+  },
+  taskCardCompact: {
+    width: '48.4%',
+    padding: 12,
+    borderRadius: 14,
+    minHeight: 96,
+  },
+  taskCardWide: {
+    width: '32%',
   },
   adminCardBadge: {
     position: 'absolute',

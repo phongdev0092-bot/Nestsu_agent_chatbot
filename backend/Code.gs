@@ -125,7 +125,7 @@ const RESETMAC = {
   RESULT_NEW: 'Chưa cập nhật'
 };
 
-// Sheet nhận yêu cầu Thu Hồi Port
+// Sheet Thu Hồi Port
 const RECALL_PORT = {
   SHEET_ID: '1Sw-qSbLzvVdcW4rj7ywEZBEzKI6w5M82EQeYJUpdx7M',
   GID: 966043489,
@@ -137,6 +137,23 @@ const RECALL_PORT = {
   OTHER_MAX: 200,
   STATUS_NEW: 'Chưa cập nhật',
   RESULT_NEW: 'Chưa cập nhật'
+};
+
+// Sheet Giao / Nhận Việc & Thông Báo
+const GIAO_VIEC = {
+  SHEET_ID: '1Sw-qSbLzvVdcW4rj7ywEZBEzKI6w5M82EQeYJUpdx7M',
+  GID: 144919615,
+  HEADER_ROW: 1,
+  STATUS_ASSIGNED: 'Đã giao',
+  STATUS_ACCEPTED: 'Đã nhận',
+  STATUS_DONE: 'Đã xử lý',
+  STATUS_CANCELLED: 'Đã hủy'
+};
+
+const THONG_BAO = {
+  SHEET_ID: '1Sw-qSbLzvVdcW4rj7ywEZBEzKI6w5M82EQeYJUpdx7M',
+  GID: 1123737105,
+  HEADER_ROW: 1
 };
 
 // Sheet Lịch trực / Off theo Block
@@ -216,8 +233,16 @@ function handleJsonApi_(req) {
     case 'layDanhSachGoiY':     res = layDanhSachGoiY(); break;
     case 'dangKyNgayOff':       res = dangKyNgayOff(req.email, req.thang, req.nam, req.day, req.value, req.matKhauBypass); break;
     // API Hồ sơ nhân sự (Tab User)
-    case 'getMyProfile':        res = apiGetMyProfile(req.token, req.email); break;
-    case 'updateMyProfile':     res = apiUpdateMyProfile(req.token, req.data, req.email); break;
+    case 'getMyProfile':           res = apiGetMyProfile(req.token, req.email); break;
+    case 'updateMyProfile':        res = apiUpdateMyProfile(req.token, req.data, req.email); break;
+    // API Giao / Nhận Việc & Thông Báo
+    case 'assignTaskCreate':       res = apiAssignTaskCreate(req.token, req, req.email); break;
+    case 'assignTaskList':         res = apiAssignTaskList(req.token, req.scope, req.email); break;
+    case 'assignTaskAccept':       res = apiAssignTaskAccept(req.token, req.taskId, req.email); break;
+    case 'assignTaskComplete':     res = apiAssignTaskComplete(req.token, req.taskId, req.resultNote, req.email); break;
+    case 'assignTaskCancel':       res = apiAssignTaskCancel(req.token, req.taskId, req.email); break;
+    case 'assignNotificationList': res = apiAssignNotificationList(req.token, req.email); break;
+    case 'assignNotificationRead': res = apiAssignNotificationRead(req.token, req.notifId, req.markAll, req.email); break;
     default:                 res = { ok: false, msg: 'Action không hợp lệ: ' + action };
   }
   return jsonOut_(res);
@@ -1624,7 +1649,7 @@ function submitRecallPort_(token, searchBy, shd, tapDiem, port, cause, other, em
     let finalPort = '';
 
     if (searchBy === 'TAP_DIEM') {
-      finalTapDiem = String(tapDiem || '').trim().toUpperCase();
+      finalTapDiem = String(tapDiem || '').split(',')[0].trim().toUpperCase();
       if (!finalTapDiem) return { ok: false, msg: 'Vui lòng chọn hoặc nhập Tập Điểm.' };
 
       const p = parseInt(port, 10);
@@ -2190,5 +2215,585 @@ function apiSetHeaderTheme(token, themeObj) {
     return { ok: true, msg: 'Cập nhật chủ đề giao diện thành công!', theme: themeObj };
   } catch (e) {
     return { ok: false, msg: String(e && e.message ? e.message : e) };
+  }
+}
+
+/* ===================== GIAO / NHẬN VIỆC & THÔNG BÁO (GID 144919615 & 1123737105) ===================== */
+
+const GIAO_VIEC_SCHEMA_ = [
+  { key: 'maViec', label: 'Mã Việc', aliases: ['mã việc', 'ma viec', 'id', 'ma_viec'] },
+  { key: 'ngayGiao', label: 'Ngày Giao', aliases: ['ngày giao', 'ngay giao', 'ngay_giao', 'created_at', 'ngày tạo'] },
+  { key: 'nguoiGiaoMail', label: 'Người Giao Mail', aliases: ['người giao mail', 'nguoi giao mail', 'nguoi_giao_mail', 'assigner_email'] },
+  { key: 'nguoiGiaoTen', label: 'Người Giao Tên', aliases: ['người giao tên', 'nguoi giao ten', 'nguoi_giao_ten', 'assigner_name'] },
+  { key: 'nhanSuMail', label: 'Nhân Sự Mail', aliases: ['nhân sự mail', 'nhan su mail', 'nhan_su_mail', 'mail', 'email', 'assignee_email'] },
+  { key: 'insideAccount', label: 'Inside Account', aliases: ['inside account', 'inside_account', 'account inside', 'inside'] },
+  { key: 'nhanSuTen', label: 'Nhân Sự Tên', aliases: ['nhân sự tên', 'nhan su ten', 'nhan_su_ten', 'họ tên', 'tên nhân sự', 'assignee_name'] },
+  { key: 'noiDungGiao', label: 'Nội Dung Giao', aliases: ['nội dung giao', 'noi dung giao', 'noi_dung_giao', 'nội dung', 'task_content'] },
+  { key: 'hanXuLy', label: 'Hạn Xử Lý', aliases: ['hạn xử lý', 'han xu ly', 'han_xu_ly', 'deadline', 'due_at'] },
+  { key: 'tinhTrang', label: 'Tình Trạng', aliases: ['tình trạng', 'tinh trang', 'tinh_trang', 'trạng thái', 'status'] },
+  { key: 'thoiGianNhan', label: 'Thời Gian Nhận', aliases: ['thời gian nhận', 'thoi gian nhan', 'thoi_gian_nhan', 'accepted_at'] },
+  { key: 'ketQuaXuLy', label: 'Kết Quả Xử Lý', aliases: ['kết quả xử lý', 'ket qua xu ly', 'ket_qua_xu_ly', 'kết quả', 'resolution_note'] },
+  { key: 'thoiGianHoanThanh', label: 'Thời Gian Hoàn Thành', aliases: ['thời gian hoàn thành', 'thoi gian hoan thanh', 'thoi_gian_hoan_thanh', 'completed_at'] }
+];
+
+const THONG_BAO_SCHEMA_ = [
+  { key: 'id', label: 'ID', aliases: ['id', 'mã thông báo', 'ma thong bao'] },
+  { key: 'thoiGian', label: 'Thời Gian', aliases: ['thời gian', 'thoi gian', 'thoi_gian', 'created_at'] },
+  { key: 'nguoiNhanMail', label: 'Người Nhận Mail', aliases: ['người nhận mail', 'nguoi nhan mail', 'nguoi_nhan_mail', 'mail', 'email'] },
+  { key: 'nguoiGuiMail', label: 'Người Gửi Mail', aliases: ['người gửi mail', 'nguoi gui mail', 'nguoi_gui_mail'] },
+  { key: 'nguoiGuiTen', label: 'Người Gửi Tên', aliases: ['người gửi tên', 'nguoi gui ten', 'nguoi_gui_ten'] },
+  { key: 'maViec', label: 'Mã Việc', aliases: ['mã việc', 'ma viec', 'ma_viec'] },
+  { key: 'loai', label: 'Loại', aliases: ['loại', 'loai', 'type'] },
+  { key: 'tieuDe', label: 'Tiêu Đề', aliases: ['tiêu đề', 'tieu de', 'tieu_de', 'title'] },
+  { key: 'noiDung', label: 'Nội Dung', aliases: ['nội dung', 'noi dung', 'noi_dung', 'message'] },
+  { key: 'daDoc', label: 'Đã Đọc', aliases: ['đã đọc', 'da doc', 'da_doc', 'is_read', 'read'] }
+];
+
+function getSheetByGidRequired_(sheetId, gid, label) {
+  const ss = SpreadsheetApp.openById(sheetId);
+  const sh = ss.getSheets().filter(function (s) { return s.getSheetId() === Number(gid); })[0];
+  if (!sh) throw new Error('Không tìm thấy tab ' + label + ' (gid=' + gid + ')');
+  return sh;
+}
+
+function ensureSchemaColumns_(sh, headerRow, schema) {
+  let lastCol = sh.getLastColumn();
+  if (sh.getLastRow() === 0 || lastCol === 0) {
+    const labels = schema.map(function (f) { return f.label; });
+    if (sh.getMaxColumns() < labels.length) {
+      sh.insertColumnsAfter(sh.getMaxColumns(), labels.length - sh.getMaxColumns());
+    }
+    sh.getRange(headerRow, 1, 1, labels.length).setValues([labels]);
+    SpreadsheetApp.flush();
+    const map = {};
+    schema.forEach(function (f, i) { map[f.key] = i; });
+    return { colMap: map, width: labels.length };
+  }
+
+  const rawHeaders = sh.getRange(headerRow, 1, 1, lastCol).getDisplayValues()[0];
+  const hasAny = rawHeaders.some(function (h) { return String(h || '').trim() !== ''; });
+  if (!hasAny) {
+    const labels = schema.map(function (f) { return f.label; });
+    if (sh.getMaxColumns() < labels.length) {
+      sh.insertColumnsAfter(sh.getMaxColumns(), labels.length - sh.getMaxColumns());
+    }
+    sh.getRange(headerRow, 1, 1, labels.length).setValues([labels]);
+    SpreadsheetApp.flush();
+    const map = {};
+    schema.forEach(function (f, i) { map[f.key] = i; });
+    return { colMap: map, width: labels.length };
+  }
+
+  const normHeaders = rawHeaders.map(normHeader_);
+  const colMap = {};
+  const missing = [];
+  schema.forEach(function (f) {
+    let idx = -1;
+    for (let i = 0; i < f.aliases.length; i++) {
+      const hit = normHeaders.indexOf(normHeader_(f.aliases[i]));
+      if (hit >= 0) { idx = hit; break; }
+    }
+    if (idx >= 0) {
+      colMap[f.key] = idx;
+    } else {
+      missing.push(f);
+    }
+  });
+
+  if (missing.length > 0) {
+    let curCol = lastCol;
+    if (sh.getMaxColumns() < curCol + missing.length) {
+      sh.insertColumnsAfter(sh.getMaxColumns(), curCol + missing.length - sh.getMaxColumns());
+    }
+    const newLabels = missing.map(function (f) { return f.label; });
+    sh.getRange(headerRow, curCol + 1, 1, newLabels.length).setValues([newLabels]);
+    missing.forEach(function (f, idx) {
+      colMap[f.key] = curCol + idx;
+    });
+    lastCol = curCol + missing.length;
+    SpreadsheetApp.flush();
+  }
+
+  return { colMap: colMap, width: lastCol };
+}
+
+function fmtNowVn_() {
+  return Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'dd/MM/yyyy HH:mm:ss');
+}
+
+function appendNotificationRow_(payload) {
+  const sh = getSheetByGidRequired_(THONG_BAO.SHEET_ID, THONG_BAO.GID, 'Thông Báo');
+  const meta = ensureSchemaColumns_(sh, THONG_BAO.HEADER_ROW, THONG_BAO_SCHEMA_);
+  const c = meta.colMap;
+  const row = new Array(meta.width);
+  for (let i = 0; i < row.length; i++) row[i] = '';
+
+  const id = 'TB-' + Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyyMMddHHmmss') + '-' + String(Math.floor(Math.random() * 9000) + 1000);
+  row[c.id] = id;
+  row[c.thoiGian] = fmtNowVn_();
+  row[c.nguoiNhanMail] = normEmail_(payload.toEmail || '');
+  row[c.nguoiGuiMail] = normEmail_(payload.fromEmail || '');
+  row[c.nguoiGuiTen] = String(payload.fromName || '').trim();
+  row[c.maViec] = String(payload.maViec || '').trim();
+  row[c.loai] = String(payload.loai || '').trim();
+  row[c.tieuDe] = String(payload.tieuDe || '').trim();
+  row[c.noiDung] = String(payload.noiDung || '').trim();
+  row[c.daDoc] = 'FALSE';
+
+  const targetRow = Math.max(THONG_BAO.HEADER_ROW + 1, sh.getLastRow() + 1);
+  if (targetRow > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), targetRow - sh.getMaxRows());
+  sh.getRange(targetRow, 1, 1, meta.width).setNumberFormat('@').setValues([row]);
+  return id;
+}
+
+function rowToTaskObj_(row, colMap) {
+  const g = function (k) {
+    const idx = colMap[k];
+    return idx === undefined ? '' : String(row[idx] || '').trim();
+  };
+  return {
+    maViec: g('maViec'),
+    ngayGiao: g('ngayGiao'),
+    nguoiGiaoMail: normEmail_(g('nguoiGiaoMail')),
+    nguoiGiaoTen: g('nguoiGiaoTen'),
+    nhanSuMail: normEmail_(g('nhanSuMail')),
+    insideAccount: g('insideAccount'),
+    nhanSuTen: g('nhanSuTen'),
+    noiDungGiao: g('noiDungGiao'),
+    hanXuLy: g('hanXuLy'),
+    tinhTrang: g('tinhTrang') || GIAO_VIEC.STATUS_ASSIGNED,
+    thoiGianNhan: g('thoiGianNhan'),
+    ketQuaXuLy: g('ketQuaXuLy'),
+    thoiGianHoanThanh: g('thoiGianHoanThanh')
+  };
+}
+
+function apiAssignTaskCreate(token, req, emailHint) {
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    req = req || {};
+
+    const assigneeEmail = normEmail_(req.assigneeEmail || req.nhanSuMail || '');
+    const assigneeInside = String(req.assigneeInside || req.insideAccount || '').trim();
+    const assigneeName = String(req.assigneeName || req.nhanSuTen || '').trim();
+    const content = String(req.content || req.noiDungGiao || '').trim();
+    const dueAt = String(req.dueAt || req.hanXuLy || '').trim();
+
+    if (!assigneeEmail && !assigneeInside) {
+      return { ok: false, msg: 'Vui lòng chọn nhân sự nhận việc (Email hoặc Inside Account).' };
+    }
+    if (!content) {
+      return { ok: false, msg: 'Vui lòng nhập nội dung giao việc.' };
+    }
+    if (content.length > 2000) {
+      return { ok: false, msg: 'Nội dung giao việc tối đa 2000 ký tự.' };
+    }
+
+    lock.waitLock(20000);
+    locked = true;
+
+    const sh = getSheetByGidRequired_(GIAO_VIEC.SHEET_ID, GIAO_VIEC.GID, 'Giao Việc');
+    const meta = ensureSchemaColumns_(sh, GIAO_VIEC.HEADER_ROW, GIAO_VIEC_SCHEMA_);
+    const c = meta.colMap;
+
+    const now = new Date();
+    const datePart = Utilities.formatDate(now, 'Asia/Ho_Chi_Minh', 'yyyyMMdd');
+    const existingCount = Math.max(0, sh.getLastRow() - GIAO_VIEC.HEADER_ROW);
+    let maxSeq = existingCount;
+    if (existingCount > 0) {
+      const idVals = sh.getRange(GIAO_VIEC.HEADER_ROW + 1, c.maViec + 1, existingCount, 1).getDisplayValues();
+      idVals.forEach(function (r) {
+        const m = String(r[0] || '').match(/(\d+)$/);
+        if (m) {
+          const n = parseInt(m[1], 10);
+          if (!isNaN(n) && n > maxSeq) maxSeq = n;
+        }
+      });
+    }
+    const seqStr = ('0000' + (maxSeq + 1)).slice(-4);
+    const maViec = 'GV-' + datePart + '-' + seqStr;
+    const nowStr = fmtNowVn_();
+
+    const row = new Array(meta.width);
+    for (let i = 0; i < row.length; i++) row[i] = '';
+    row[c.maViec] = maViec;
+    row[c.ngayGiao] = nowStr;
+    row[c.nguoiGiaoMail] = s.email;
+    row[c.nguoiGiaoTen] = s.emp.profile.name || s.email;
+    row[c.nhanSuMail] = assigneeEmail;
+    row[c.insideAccount] = assigneeInside;
+    row[c.nhanSuTen] = assigneeName || assigneeInside || assigneeEmail;
+    row[c.noiDungGiao] = content;
+    row[c.hanXuLy] = dueAt;
+    row[c.tinhTrang] = GIAO_VIEC.STATUS_ASSIGNED;
+    row[c.thoiGianNhan] = '';
+    row[c.ketQuaXuLy] = '';
+    row[c.thoiGianHoanThanh] = '';
+
+    const targetRow = Math.max(GIAO_VIEC.HEADER_ROW + 1, sh.getLastRow() + 1);
+    if (targetRow > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), targetRow - sh.getMaxRows());
+    sh.getRange(targetRow, 1, 1, meta.width).setNumberFormat('@').setValues([row]);
+
+    if (assigneeEmail) {
+      appendNotificationRow_({
+        toEmail: assigneeEmail,
+        fromEmail: s.email,
+        fromName: s.emp.profile.name || s.email,
+        maViec: maViec,
+        loai: 'GIAO_MOI',
+        tieuDe: 'Bạn có việc mới #' + maViec,
+        noiDung: (s.emp.profile.name || s.email) + ' đã giao việc: ' + content.slice(0, 180)
+      });
+    }
+
+    SpreadsheetApp.flush();
+    return {
+      ok: true,
+      msg: 'Đã giao việc ' + maViec + ' cho ' + (assigneeName || assigneeEmail || assigneeInside),
+      task: rowToTaskObj_(row, c)
+    };
+  } catch (e) {
+    return serverError_(e);
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+function apiAssignTaskList(token, scope, emailHint) {
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+
+    const sh = getSheetByGidRequired_(GIAO_VIEC.SHEET_ID, GIAO_VIEC.GID, 'Giao Việc');
+    const meta = ensureSchemaColumns_(sh, GIAO_VIEC.HEADER_ROW, GIAO_VIEC_SCHEMA_);
+    const totalRows = sh.getLastRow() - GIAO_VIEC.HEADER_ROW;
+    if (totalRows <= 0) return { ok: true, items: [] };
+
+    const vals = sh.getRange(GIAO_VIEC.HEADER_ROW + 1, 1, totalRows, meta.width).getDisplayValues();
+    const myEmail = s.email;
+    const myInside = String(s.emp.profile.inside || '').trim().toLowerCase();
+    const normScope = String(scope || 'mine').trim().toLowerCase();
+
+    const items = [];
+    for (let i = vals.length - 1; i >= 0; i--) {
+      const obj = rowToTaskObj_(vals[i], meta.colMap);
+      if (!obj.maViec && !obj.noiDungGiao) continue;
+
+      const isMine = (obj.nhanSuMail && obj.nhanSuMail === myEmail) ||
+        (myInside && obj.insideAccount && obj.insideAccount.toLowerCase() === myInside);
+      const isAssignedByMe = obj.nguoiGiaoMail && obj.nguoiGiaoMail === myEmail;
+
+      if (normScope === 'all') {
+        items.push(obj);
+      } else if (normScope === 'assigned') {
+        if (isAssignedByMe || s.role === 'Admin') items.push(obj);
+      } else {
+        if (isMine) items.push(obj);
+      }
+      if (items.length >= 250) break;
+    }
+
+    return { ok: true, items: items };
+  } catch (e) {
+    return serverError_(e);
+  }
+}
+
+function apiAssignTaskAccept(token, taskId, emailHint) {
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    const cleanId = String(taskId || '').trim();
+    if (!cleanId) return { ok: false, msg: 'Thiếu Mã Việc.' };
+
+    lock.waitLock(20000);
+    locked = true;
+
+    const sh = getSheetByGidRequired_(GIAO_VIEC.SHEET_ID, GIAO_VIEC.GID, 'Giao Việc');
+    const meta = ensureSchemaColumns_(sh, GIAO_VIEC.HEADER_ROW, GIAO_VIEC_SCHEMA_);
+    const c = meta.colMap;
+    const totalRows = sh.getLastRow() - GIAO_VIEC.HEADER_ROW;
+    if (totalRows <= 0) return { ok: false, msg: 'Không tìm thấy đầu việc ' + cleanId };
+
+    const vals = sh.getRange(GIAO_VIEC.HEADER_ROW + 1, 1, totalRows, meta.width).getDisplayValues();
+    const myEmail = s.email;
+    const myInside = String(s.emp.profile.inside || '').trim().toLowerCase();
+
+    let hitIdx = -1;
+    for (let i = 0; i < vals.length; i++) {
+      if (String(vals[i][c.maViec] || '').trim() === cleanId) {
+        hitIdx = i;
+        break;
+      }
+    }
+    if (hitIdx < 0) return { ok: false, msg: 'Không tìm thấy đầu việc ' + cleanId };
+
+    const row = vals[hitIdx];
+    const obj = rowToTaskObj_(row, c);
+    const isAssignee = (obj.nhanSuMail && obj.nhanSuMail === myEmail) ||
+      (myInside && obj.insideAccount && obj.insideAccount.toLowerCase() === myInside);
+    if (!isAssignee && s.role !== 'Admin') {
+      return { ok: false, msg: 'Bạn không phải nhân sự được giao đầu việc này.' };
+    }
+    if (obj.tinhTrang === GIAO_VIEC.STATUS_DONE) {
+      return { ok: false, msg: 'Đầu việc này đã được xử lý xong trước đó.' };
+    }
+    if (obj.tinhTrang === GIAO_VIEC.STATUS_CANCELLED) {
+      return { ok: false, msg: 'Đầu việc này đã bị hủy.' };
+    }
+    if (obj.tinhTrang === GIAO_VIEC.STATUS_ACCEPTED) {
+      return { ok: true, msg: 'Bạn đã nhận việc này trước đó.', task: obj };
+    }
+
+    const rowNum = GIAO_VIEC.HEADER_ROW + 1 + hitIdx;
+    const nowStr = fmtNowVn_();
+    sh.getRange(rowNum, c.tinhTrang + 1).setNumberFormat('@').setValue(GIAO_VIEC.STATUS_ACCEPTED);
+    sh.getRange(rowNum, c.thoiGianNhan + 1).setNumberFormat('@').setValue(nowStr);
+
+    obj.tinhTrang = GIAO_VIEC.STATUS_ACCEPTED;
+    obj.thoiGianNhan = nowStr;
+
+    const notifyTarget = obj.nguoiGiaoMail || ACCOUNTS.DEFAULT_ADMINS[0];
+    if (notifyTarget) {
+      const actorLabel = (s.emp.profile.name || s.email) + (s.emp.profile.inside ? ' (' + s.emp.profile.inside + ')' : '');
+      appendNotificationRow_({
+        toEmail: notifyTarget,
+        fromEmail: s.email,
+        fromName: s.emp.profile.name || s.email,
+        maViec: obj.maViec,
+        loai: 'DA_NHAN',
+        tieuDe: actorLabel + ' đã nhận việc #' + obj.maViec,
+        noiDung: actorLabel + ' đã bấm nhận việc #' + obj.maViec + ': ' + obj.noiDungGiao.slice(0, 160)
+      });
+    }
+
+    SpreadsheetApp.flush();
+    return { ok: true, msg: 'Đã nhận việc ' + obj.maViec + ' và gửi thông báo về người giao.', task: obj };
+  } catch (e) {
+    return serverError_(e);
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+function apiAssignTaskComplete(token, taskId, resultNote, emailHint) {
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    const cleanId = String(taskId || '').trim();
+    const note = String(resultNote || '').trim();
+    if (!cleanId) return { ok: false, msg: 'Thiếu Mã Việc.' };
+    if (!note) return { ok: false, msg: 'Vui lòng nhập thông tin / kết quả xử lý trước khi hoàn thành.' };
+    if (note.length > 2000) return { ok: false, msg: 'Kết quả xử lý tối đa 2000 ký tự.' };
+
+    lock.waitLock(20000);
+    locked = true;
+
+    const sh = getSheetByGidRequired_(GIAO_VIEC.SHEET_ID, GIAO_VIEC.GID, 'Giao Việc');
+    const meta = ensureSchemaColumns_(sh, GIAO_VIEC.HEADER_ROW, GIAO_VIEC_SCHEMA_);
+    const c = meta.colMap;
+    const totalRows = sh.getLastRow() - GIAO_VIEC.HEADER_ROW;
+    if (totalRows <= 0) return { ok: false, msg: 'Không tìm thấy đầu việc ' + cleanId };
+
+    const vals = sh.getRange(GIAO_VIEC.HEADER_ROW + 1, 1, totalRows, meta.width).getDisplayValues();
+    const myEmail = s.email;
+    const myInside = String(s.emp.profile.inside || '').trim().toLowerCase();
+
+    let hitIdx = -1;
+    for (let i = 0; i < vals.length; i++) {
+      if (String(vals[i][c.maViec] || '').trim() === cleanId) {
+        hitIdx = i;
+        break;
+      }
+    }
+    if (hitIdx < 0) return { ok: false, msg: 'Không tìm thấy đầu việc ' + cleanId };
+
+    const row = vals[hitIdx];
+    const obj = rowToTaskObj_(row, c);
+    const isAssignee = (obj.nhanSuMail && obj.nhanSuMail === myEmail) ||
+      (myInside && obj.insideAccount && obj.insideAccount.toLowerCase() === myInside);
+    if (!isAssignee && s.role !== 'Admin') {
+      return { ok: false, msg: 'Bạn không phải nhân sự được giao đầu việc này.' };
+    }
+    if (obj.tinhTrang === GIAO_VIEC.STATUS_CANCELLED) {
+      return { ok: false, msg: 'Đầu việc này đã bị hủy.' };
+    }
+
+    const rowNum = GIAO_VIEC.HEADER_ROW + 1 + hitIdx;
+    const nowStr = fmtNowVn_();
+    if (!obj.thoiGianNhan) {
+      sh.getRange(rowNum, c.thoiGianNhan + 1).setNumberFormat('@').setValue(nowStr);
+      obj.thoiGianNhan = nowStr;
+    }
+    sh.getRange(rowNum, c.tinhTrang + 1).setNumberFormat('@').setValue(GIAO_VIEC.STATUS_DONE);
+    sh.getRange(rowNum, c.ketQuaXuLy + 1).setNumberFormat('@').setValue(note);
+    sh.getRange(rowNum, c.thoiGianHoanThanh + 1).setNumberFormat('@').setValue(nowStr);
+
+    obj.tinhTrang = GIAO_VIEC.STATUS_DONE;
+    obj.ketQuaXuLy = note;
+    obj.thoiGianHoanThanh = nowStr;
+
+    const notifyTarget = obj.nguoiGiaoMail || ACCOUNTS.DEFAULT_ADMINS[0];
+    if (notifyTarget) {
+      const actorLabel = (s.emp.profile.name || s.email) + (s.emp.profile.inside ? ' (' + s.emp.profile.inside + ')' : '');
+      appendNotificationRow_({
+        toEmail: notifyTarget,
+        fromEmail: s.email,
+        fromName: s.emp.profile.name || s.email,
+        maViec: obj.maViec,
+        loai: 'DA_XU_LY',
+        tieuDe: actorLabel + ' đã xử lý xong #' + obj.maViec,
+        noiDung: 'Kết quả: ' + note.slice(0, 220)
+      });
+    }
+
+    SpreadsheetApp.flush();
+    return { ok: true, msg: 'Đã cập nhật Đã xử lý và gửi thông báo về người giao.', task: obj };
+  } catch (e) {
+    return serverError_(e);
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+function apiAssignTaskCancel(token, taskId, emailHint) {
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    const cleanId = String(taskId || '').trim();
+    if (!cleanId) return { ok: false, msg: 'Thiếu Mã Việc.' };
+
+    lock.waitLock(15000);
+    locked = true;
+
+    const sh = getSheetByGidRequired_(GIAO_VIEC.SHEET_ID, GIAO_VIEC.GID, 'Giao Việc');
+    const meta = ensureSchemaColumns_(sh, GIAO_VIEC.HEADER_ROW, GIAO_VIEC_SCHEMA_);
+    const c = meta.colMap;
+    const totalRows = sh.getLastRow() - GIAO_VIEC.HEADER_ROW;
+    if (totalRows <= 0) return { ok: false, msg: 'Không tìm thấy đầu việc ' + cleanId };
+
+    const vals = sh.getRange(GIAO_VIEC.HEADER_ROW + 1, 1, totalRows, meta.width).getDisplayValues();
+    let hitIdx = -1;
+    for (let i = 0; i < vals.length; i++) {
+      if (String(vals[i][c.maViec] || '').trim() === cleanId) {
+        hitIdx = i;
+        break;
+      }
+    }
+    if (hitIdx < 0) return { ok: false, msg: 'Không tìm thấy đầu việc ' + cleanId };
+
+    const obj = rowToTaskObj_(vals[hitIdx], c);
+    if (obj.nguoiGiaoMail !== s.email && s.role !== 'Admin') {
+      return { ok: false, msg: 'Chỉ người giao việc hoặc Admin mới được hủy đầu việc này.' };
+    }
+    if (obj.tinhTrang === GIAO_VIEC.STATUS_DONE) {
+      return { ok: false, msg: 'Đầu việc đã xử lý xong, không thể hủy.' };
+    }
+
+    const rowNum = GIAO_VIEC.HEADER_ROW + 1 + hitIdx;
+    sh.getRange(rowNum, c.tinhTrang + 1).setNumberFormat('@').setValue(GIAO_VIEC.STATUS_CANCELLED);
+    SpreadsheetApp.flush();
+    obj.tinhTrang = GIAO_VIEC.STATUS_CANCELLED;
+    return { ok: true, msg: 'Đã hủy đầu việc ' + cleanId, task: obj };
+  } catch (e) {
+    return serverError_(e);
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+function apiAssignNotificationList(token, emailHint) {
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+
+    const sh = getSheetByGidRequired_(THONG_BAO.SHEET_ID, THONG_BAO.GID, 'Thông Báo');
+    const meta = ensureSchemaColumns_(sh, THONG_BAO.HEADER_ROW, THONG_BAO_SCHEMA_);
+    const c = meta.colMap;
+    const totalRows = sh.getLastRow() - THONG_BAO.HEADER_ROW;
+    if (totalRows <= 0) return { ok: true, items: [], unreadCount: 0 };
+
+    const vals = sh.getRange(THONG_BAO.HEADER_ROW + 1, 1, totalRows, meta.width).getDisplayValues();
+    const myEmail = s.email;
+    const items = [];
+    let unreadCount = 0;
+
+    for (let i = vals.length - 1; i >= 0; i--) {
+      const r = vals[i];
+      const toMail = normEmail_(r[c.nguoiNhanMail] || '');
+      if (toMail !== myEmail) continue;
+      const isRead = String(r[c.daDoc] || '').trim().toUpperCase() === 'TRUE';
+      if (!isRead) unreadCount++;
+      if (items.length < 100) {
+        items.push({
+          id: String(r[c.id] || '').trim(),
+          thoiGian: String(r[c.thoiGian] || '').trim(),
+          nguoiNhanMail: toMail,
+          nguoiGuiMail: normEmail_(r[c.nguoiGuiMail] || ''),
+          nguoiGuiTen: String(r[c.nguoiGuiTen] || '').trim(),
+          maViec: String(r[c.maViec] || '').trim(),
+          loai: String(r[c.loai] || '').trim(),
+          tieuDe: String(r[c.tieuDe] || '').trim(),
+          noiDung: String(r[c.noiDung] || '').trim(),
+          daDoc: isRead
+        });
+      }
+    }
+
+    return { ok: true, items: items, unreadCount: unreadCount };
+  } catch (e) {
+    return serverError_(e);
+  }
+}
+
+function apiAssignNotificationRead(token, notifId, markAll, emailHint) {
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+
+    lock.waitLock(15000);
+    locked = true;
+
+    const sh = getSheetByGidRequired_(THONG_BAO.SHEET_ID, THONG_BAO.GID, 'Thông Báo');
+    const meta = ensureSchemaColumns_(sh, THONG_BAO.HEADER_ROW, THONG_BAO_SCHEMA_);
+    const c = meta.colMap;
+    const totalRows = sh.getLastRow() - THONG_BAO.HEADER_ROW;
+    if (totalRows <= 0) return { ok: true, updated: 0 };
+
+    const vals = sh.getRange(THONG_BAO.HEADER_ROW + 1, 1, totalRows, meta.width).getDisplayValues();
+    const myEmail = s.email;
+    const targetId = String(notifId || '').trim();
+    const all = markAll === true || String(markAll || '').toLowerCase() === 'true';
+    let updated = 0;
+
+    for (let i = 0; i < vals.length; i++) {
+      const r = vals[i];
+      if (normEmail_(r[c.nguoiNhanMail] || '') !== myEmail) continue;
+      const isRead = String(r[c.daDoc] || '').trim().toUpperCase() === 'TRUE';
+      if (isRead) continue;
+      if (all || (targetId && String(r[c.id] || '').trim() === targetId)) {
+        sh.getRange(THONG_BAO.HEADER_ROW + 1 + i, c.daDoc + 1).setNumberFormat('@').setValue('TRUE');
+        updated++;
+        if (!all) break;
+      }
+    }
+
+    if (updated > 0) SpreadsheetApp.flush();
+    return { ok: true, updated: updated };
+  } catch (e) {
+    return serverError_(e);
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
   }
 }

@@ -10,7 +10,7 @@
  * - Khi khởi động bản mới: tự động quét và xóa sạch các khóa phiên/mật khẩu plaintext cũ trong `AsyncStorage`.
  */
 
-import { Platform } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { CONFIG } from '../config';
@@ -53,13 +53,28 @@ export function setOnUnauthorizedListener(fn: UnauthorizedListener | null): void
   _onUnauthorizedListener = fn;
 }
 
+function getDevMetroOrigin(): string {
+  try {
+    const isDev =
+      typeof __DEV__ !== 'undefined' ? Boolean(__DEV__) : process.env?.NODE_ENV !== 'production';
+    if (!isDev) return '';
+    const scriptUrl = (NativeModules as any)?.SourceCode?.scriptURL;
+    if (typeof scriptUrl === 'string') {
+      const match = scriptUrl.match(/^(https?:\/\/[^/]+)/i);
+      if (match) return match[1];
+    }
+  } catch {}
+  return '';
+}
+
 function getApiBaseUrl(): string {
   const raw = (CONFIG.PLATFORM_API_BASE_URL || '').trim().replace(/\/+$/, '');
   if (Platform.OS === 'web') {
-    // Trên Web chạy chung dự án Vercel (Same-Origin), gọi đường dẫn tương đối `/api/...`
-    return raw;
+    // Trên Web luôn gọi đường dẫn tương đối Same-Origin `/api/...`
+    // (Local chạy qua Metro Middleware / Proxy; Production chạy qua cùng domain Vercel)
+    return '';
   }
-  return raw;
+  return raw || getDevMetroOrigin();
 }
 
 function buildApiUrl(path: string): string {

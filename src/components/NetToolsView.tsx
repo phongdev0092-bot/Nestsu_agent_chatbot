@@ -1726,6 +1726,9 @@ export const NetToolsView: React.FC<NetToolsViewProps> = ({ onBack }) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    overflow: 'hidden',
     backgroundColor: '#0C0C0C',
   },
   header: {
@@ -1869,6 +1872,8 @@ const styles = StyleSheet.create({
   // =========================================================================
   cmdWindowContainer: {
     flex: 1,
+    minHeight: 0,
+    minWidth: 0,
     backgroundColor: '#0C0C0C',
   },
   cmdTitleBar: {

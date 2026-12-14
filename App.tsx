@@ -26,6 +26,7 @@ import {
 import { ForceUpdateScreen } from './src/components/ForceUpdateScreen';
 import { HomeScreen } from './src/components/HomeScreen';
 import { LoginScreen } from './src/components/LoginScreen';
+import { NestsuChatbot } from './src/components/NestsuChatbot';
 import {
   apiPlatformCheckMe,
   apiPlatformLogout,
@@ -92,6 +93,37 @@ const AppShell: React.FC = () => {
   useEffect(() => {
     void bootstrapSession();
   }, [bootstrapSession]);
+
+  // Tối ưu viewport động trên trình duyệt Mobile/Desktop Web (tránh thanh công cụ trình duyệt che khuất trang)
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const styleId = 'nextsu-mobile-web-viewport-fix';
+    if (document.getElementById(styleId)) return;
+    const styleEl = document.createElement('style');
+    styleEl.id = styleId;
+    styleEl.textContent = `
+      html, body, #root {
+        width: 100%;
+        max-width: 100vw;
+        height: 100%;
+        height: 100dvh;
+        max-height: 100dvh;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        overscroll-behavior: none;
+        -webkit-text-size-adjust: 100%;
+      }
+      * {
+        box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
+      }
+    `;
+    document.head.appendChild(styleEl);
+    return () => {
+      styleEl.remove();
+    };
+  }, []);
 
   // Tự động đăng xuất và thông báo khi Backend trả 401 (hết hạn phiên / thu hồi jti / đổi mật khẩu)
   useEffect(() => {
@@ -213,11 +245,14 @@ const AppShell: React.FC = () => {
               onRetry={() => void bootstrapSession()}
             />
           ) : profile ? (
-            <HomeScreen
-              token=""
-              profile={profile}
-              onLogout={handleLogout}
-            />
+            <View style={styles.authenticatedRoot}>
+              <HomeScreen
+                token=""
+                profile={profile}
+                onLogout={handleLogout}
+              />
+              <NestsuChatbot profile={profile} />
+            </View>
           ) : (
             <LoginScreen onLoginSuccess={handleLoginSuccess} />
           )}
@@ -307,10 +342,28 @@ export default function App() {
 const styles = StyleSheet.create({
   statusBarBackground: {
     flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    width: '100%',
+    overflow: 'hidden',
     paddingTop: Platform.OS === 'android' ? 0 : RNStatusBar.currentHeight,
+    ...(Platform.OS === 'web'
+      ? ({ height: '100dvh', maxHeight: '100dvh' } as any)
+      : null),
   },
   safeArea: {
     flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    width: '100%',
+    overflow: 'hidden',
+  },
+  authenticatedRoot: {
+    flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    width: '100%',
+    overflow: 'hidden',
   },
   splashLoading: {
     flex: 1,
