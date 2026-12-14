@@ -1568,34 +1568,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     </TouchableOpacity>
                   )}
 
-                  {/* 8. Tra Cứu 360 (Đang phát triển) */}
-                  <TouchableOpacity
-                    style={[
-                      styles.taskCard,
-                      isCompactMobile && styles.taskCardCompact,
-                      isWideWeb && styles.taskCardWide,
-                    ]}
-                    activeOpacity={0.85}
-                    onPress={() => {
-                      Alert.alert(
-                        'Tính năng đang phát triển',
-                        'Chức năng Tra Cứu 360 (TSTC / Hợp đồng) đang được hoàn thiện và sẽ sớm ra mắt trong bản cập nhật tới!'
-                      );
-                    }}
-                  >
-                    <View style={styles.devBadge}>
-                      <Text style={styles.devBadgeText}>Đang phát triển</Text>
-                    </View>
-                    <View style={[styles.taskIconBox, { backgroundColor: '#CCFBF1' }]}>
-                      <Search size={24} color="#0F766E" strokeWidth={2.2} />
-                    </View>
-                    <Text style={styles.taskCardTitle}>Tra Cứu 360</Text>
-                    <Text style={[styles.taskCardDesc, { color: '#D97706', fontWeight: '700' }]}>
-                      Đang phát triển
-                    </Text>
-                  </TouchableOpacity>
-
-                  {/* 9. Đo Mạng NetTools (Ping, Traceroute, Nslookup) */}
+                  {/* 8. Đo Mạng NetTools (Ping, Traceroute, Nslookup) — Card Tra Cứu 360 đã ẩn vì tích hợp vào NestSu */}
                   <TouchableOpacity
                     style={[
                       styles.taskCard,

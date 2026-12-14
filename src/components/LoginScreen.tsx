@@ -42,6 +42,8 @@ import { AUTH_METRICS } from '../theme/authTokens';
 import { formatCountdown } from '../utils/passwordRules';
 import { ChangePasswordModal } from './ChangePasswordModal';
 
+const FPT_TELECOM_LOGO_URL = 'https://management.mypt.vn/images/FPT_Telecom_logo.svg';
+
 export interface LoginScreenProps {
   onLoginSuccess: (profile: EmployeeProfile, token?: string) => void;
 }
@@ -64,6 +66,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
   const [showPwd, setShowPwd] = useState(false);
   const [showConfirmPwd, setShowConfirmPwd] = useState(false);
   const [remember, setRemember] = useState(true);
+  const [fptLogoError, setFptLogoError] = useState(false);
   const [loading, setLoading] = useState(false);
   const [changePwdOpen, setChangePwdOpen] = useState(false);
   const [error, setError] = useState('');
@@ -326,19 +329,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                 <View style={styles.brandBadgesRow}>
                   <View
                     style={[
-                      styles.fptPill,
-                      {
-                        backgroundColor: tokens.primarySoftBg,
-                        borderColor: tokens.primarySoftBorder,
-                      },
+                      styles.fptLogoBadgeDesktop,
+                      { borderColor: tokens.border },
                     ]}
                   >
-                    <Sparkles size={15} color={tokens.primary} />
-                    <Text
-                      style={[styles.fptPillText, { color: tokens.primary }]}
-                    >
-                      FPT Telecom
-                    </Text>
+                    {!fptLogoError ? (
+                      <Image
+                        source={{ uri: FPT_TELECOM_LOGO_URL }}
+                        style={styles.fptLogoImgDesktop}
+                        resizeMode="contain"
+                        onError={() => setFptLogoError(true)}
+                      />
+                    ) : (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Sparkles size={15} color={tokens.primary} />
+                        <Text style={[styles.fptPillText, { color: tokens.primary }]}>
+                          FPT Telecom
+                        </Text>
+                      </View>
+                    )}
                   </View>
                   <View
                     style={[
@@ -394,22 +403,30 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                 <View style={styles.mobileBrandRow}>
                   <View
                     style={[
-                      styles.mobileFptBadge,
-                      {
-                        backgroundColor: tokens.primarySoftBg,
-                        borderColor: tokens.primarySoftBorder,
-                      },
+                      styles.mobileFptLogoBadge,
+                      { borderColor: tokens.border },
                     ]}
                   >
-                    <Sparkles size={13} color={tokens.primary} />
-                    <Text
-                      style={[
-                        styles.mobileFptBadgeText,
-                        { color: tokens.primary },
-                      ]}
-                    >
-                      FPT Telecom
-                    </Text>
+                    {!fptLogoError ? (
+                      <Image
+                        source={{ uri: FPT_TELECOM_LOGO_URL }}
+                        style={styles.mobileFptLogoImg}
+                        resizeMode="contain"
+                        onError={() => setFptLogoError(true)}
+                      />
+                    ) : (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                        <Sparkles size={13} color={tokens.primary} />
+                        <Text
+                          style={[
+                            styles.mobileFptBadgeText,
+                            { color: tokens.primary },
+                          ]}
+                        >
+                          FPT Telecom
+                        </Text>
+                      </View>
+                    )}
                   </View>
                   <View
                     style={[
@@ -1167,6 +1184,32 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 14,
     marginBottom: 20,
+  },
+  fptLogoBadgeDesktop: {
+    height: 44,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fptLogoImgDesktop: {
+    width: 132,
+    height: 30,
+  },
+  mobileFptLogoBadge: {
+    height: 32,
+    paddingHorizontal: 8,
+    borderRadius: 9,
+    borderWidth: 1,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mobileFptLogoImg: {
+    width: 96,
+    height: 22,
   },
   fptPill: {
     height: 40,

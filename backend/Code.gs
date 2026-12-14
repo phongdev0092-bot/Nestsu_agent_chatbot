@@ -3026,7 +3026,7 @@ function apiNestsuEnqueue(token, rawQuery, emailHint) {
         ok: false,
         workerOffline: true,
         workerOnline: false,
-        msg: 'Máy PC kết nối Inside hiện chưa chạy worker NESTSU (hoặc đang tắt). Vui lòng mở run_nestsu_worker.bat trên máy PC mở Inside rồi thử lại.'
+        msg: 'NestSu hiện đang tạm bận hoặc bảo trì kết nối. Bạn vui lòng thử lại sau ít phút nhé!'
       };
     }
 
@@ -3171,7 +3171,7 @@ function apiNestsuClaim(workerSecret, workerId) {
         if (startedMs > 0 && (nowMs - startedMs) > NESTSU_QUEUE.PROCESSING_TTL_SEC * 1000) {
           const rowNum = NESTSU_QUEUE.HEADER_ROW + 1 + i;
           sh.getRange(rowNum, c.status + 1).setNumberFormat('@').setValue(NESTSU_QUEUE.STATUS_ERROR);
-          sh.getRange(rowNum, c.errorMsg + 1).setNumberFormat('@').setValue('Quá thời gian xử lý trên PC Inside (timeout).');
+          sh.getRange(rowNum, c.errorMsg + 1).setNumberFormat('@').setValue('NestSu đang xử lý quá thời gian chờ, bạn vui lòng thử lại.');
           sh.getRange(rowNum, c.completedAt + 1).setNumberFormat('@').setValue(nowStr);
         }
       }

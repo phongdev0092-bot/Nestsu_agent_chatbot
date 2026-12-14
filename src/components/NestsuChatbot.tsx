@@ -24,6 +24,8 @@ import Svg, {
 import {
   Check,
   ChevronDown,
+  ChevronRight,
+  LayoutGrid,
   RefreshCw,
   Send,
   Sparkles,
@@ -34,10 +36,11 @@ import {
   fetchNestsuHealth,
   formatChatTime,
   getNestsuPendingLabel,
-  NESTSU_QUICK_PROMPTS,
   NestsuHealthStatus,
+  NestsuMenuAction,
   NestsuMessage,
   requestNestsuReply,
+  resolveNestsuMenuAction,
 } from '../services/nestsuChatService';
 import { EmployeeProfile } from '../services/sheetAuthService';
 
@@ -180,8 +183,11 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
     createInitialNestsuMessages(profile)
   );
   const [inputText, setInputText] = useState<string>('');
+  const [inputPlaceholder, setInputPlaceholder] = useState<string>(
+    'Nhập Số HĐ (SG...) hoặc MAC modem...'
+  );
   const [isTyping, setIsTyping] = useState<boolean>(false);
-  const [pendingLabel, setPendingLabel] = useState<string>('NESTSU đang phản hồi...');
+  const [pendingLabel, setPendingLabel] = useState<string>('NestSu đang xử lý...');
   const [workerHealth, setWorkerHealth] = useState<(NestsuHealthStatus & { checked: boolean })>({
     checked: false,
     online: true,
@@ -189,6 +195,7 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
   });
 
   const scrollRef = useRef<ScrollView | null>(null);
+  const inputRef = useRef<TextInput | null>(null);
   const panelAnim = useRef(new Animated.Value(0)).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
@@ -256,7 +263,54 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
 
   const handleResetConversation = () => {
     setIsTyping(false);
+    setInputPlaceholder('Nhập Số HĐ (SG...) hoặc MAC modem...');
     setMessages(createInitialNestsuMessages(profile));
+  };
+
+  const handleMenuActionPress = (action: NestsuMenuAction) => {
+    if (isTyping) return;
+    const userMsg: NestsuMessage = {
+      id: `user-act-${Date.now()}`,
+      sender: 'user',
+      text: `${action.icon} ${action.label}`,
+      timestamp: formatChatTime(),
+    };
+    const reply = resolveNestsuMenuAction(action.actionKey, profile);
+    const botMsg: NestsuMessage = {
+      id: `bot-act-${Date.now() + 1}`,
+      sender: 'bot',
+      text: reply.text,
+      tag: reply.tag,
+      isError: reply.isError,
+      actions: reply.actions,
+      actionLayout: reply.actionLayout,
+      timestamp: formatChatTime(),
+    };
+    if (reply.suggestedPlaceholder) {
+      setInputPlaceholder(reply.suggestedPlaceholder);
+    }
+    setMessages((prev) => [...prev, userMsg, botMsg]);
+    if (reply.focusInput) {
+      setTimeout(() => {
+        inputRef.current?.focus();
+      }, 120);
+    }
+  };
+
+  const handleShowMainMenu = () => {
+    if (isTyping) return;
+    const reply = resolveNestsuMenuAction('menu:home', profile);
+    const botMsg: NestsuMessage = {
+      id: `bot-menu-${Date.now()}`,
+      sender: 'bot',
+      text: reply.text,
+      tag: reply.tag,
+      actions: reply.actions,
+      actionLayout: reply.actionLayout,
+      timestamp: formatChatTime(),
+    };
+    setInputPlaceholder('Nhập Số HĐ (SG...) hoặc MAC modem...');
+    setMessages((prev) => [...prev, botMsg]);
   };
 
   const handleSend = async (overridePrompt?: string) => {
@@ -292,8 +346,13 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
         tag: reply.tag,
         card: reply.card,
         isError: reply.isError,
+        actions: reply.actions,
+        actionLayout: reply.actionLayout,
         timestamp: formatChatTime(),
       };
+      if (reply.suggestedPlaceholder) {
+        setInputPlaceholder(reply.suggestedPlaceholder);
+      }
       setMessages((prev) => [...prev, botMsg]);
     } catch {
       setMessages((prev) => [
@@ -301,7 +360,7 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
         {
           id: `bot-err-${Date.now()}`,
           sender: 'bot',
-          text: 'NESTSU tạm thời chưa phản hồi được yêu cầu này. Vui lòng thử lại nhé!',
+          text: 'NestSu tạm thời chưa phản hồi được yêu cầu này. Bạn vui lòng thử lại nhé!',
           timestamp: formatChatTime(),
         },
       ]);
@@ -384,12 +443,10 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
                   </View>
                   <Text style={styles.headerSubtitleText} numberOfLines={1}>
                     {!workerHealth.checked
-                      ? 'Trợ lý vận hành • Đang kiểm tra kết nối...'
+                      ? 'Trợ lý NestSu • Đang kết nối...'
                       : workerHealth.online
-                      ? workerHealth.mode === 'local'
-                        ? 'Tra cứu Inside trực tiếp • Trực tuyến'
-                        : 'PC Inside trực tuyến • Sẵn sàng tra cứu'
-                      : 'PC Inside đang ngoại tuyến (chưa bật Worker)'}
+                      ? 'Trợ lý NestSu • Sẵn sàng hỗ trợ'
+                      : 'Trợ lý NestSu • Tạm bận, thử lại sau'}
                   </Text>
                 </View>
               </View>
@@ -437,7 +494,7 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
                 scrollRef.current?.scrollToEnd({ animated: true })
               }
             >
-              {/* Thẻ giới thiệu ngắn đầu cuộc trò chuyện */}
+              {/* Thẻ chào ngắn thân thiện đầu khung chat */}
               <View style={styles.introHeroCard}>
                 <LinearGradient
                   colors={['#EFF6FF', '#F5F3FF']}
@@ -448,11 +505,11 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
                   <View style={styles.introHeroBadgeRow}>
                     <Sparkles size={13} color="#0066FF" strokeWidth={2.4} />
                     <Text style={styles.introHeroBadgeText}>
-                      NESTSU ASSISTANT • TRA CỨU INSIDE FPT
+                      TRỢ LÝ AI NESTSU • HỖ TRỢ 24/7
                     </Text>
                   </View>
                   <Text style={styles.introHeroDesc}>
-                    Tra cứu nhanh Quản lý hợp đồng › Tình trạng theo Số hợp đồng (SGxxxxxxx) hoặc MAC modem (5c:18:dd:27:d2:11).
+                    Chạm chọn chủ đề bên dưới hoặc gửi trực tiếp Số HĐ / MAC modem để NestSu hỗ trợ ngay.
                   </Text>
                 </LinearGradient>
               </View>
@@ -477,6 +534,7 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
                       style={[
                         styles.msgColumn,
                         isUser ? styles.msgColumnUser : styles.msgColumnBot,
+                        !isUser && msg.actions && msg.actions.length > 0 && styles.msgColumnWide,
                       ]}
                     >
                       {!isUser && msg.tag && (
@@ -546,6 +604,70 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
                         </View>
                       )}
 
+                      {/* Các nút gợi ý tương tác theo cấp ngay trong hội thoại */}
+                      {!isUser && msg.actions && msg.actions.length > 0 && (
+                        <View
+                          style={
+                            msg.actionLayout === 'grid'
+                              ? styles.inlineActionGrid
+                              : styles.inlineActionList
+                          }
+                        >
+                          {msg.actions.map((act) =>
+                            msg.actionLayout === 'grid' ? (
+                              <TouchableOpacity
+                                key={act.id}
+                                activeOpacity={0.8}
+                                disabled={isTyping}
+                                onPress={() => handleMenuActionPress(act)}
+                                style={[
+                                  styles.actionGridCard,
+                                  act.accentBg && { backgroundColor: act.accentBg },
+                                  act.accentBorder && { borderColor: act.accentBorder },
+                                ]}
+                              >
+                                <View style={styles.actionGridTop}>
+                                  <Text style={styles.actionEmoji}>{act.icon}</Text>
+                                  <Text
+                                    style={[
+                                      styles.actionGridLabel,
+                                      act.accentText && { color: act.accentText },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {act.label}
+                                  </Text>
+                                </View>
+                                {Boolean(act.desc) && (
+                                  <Text style={styles.actionGridDesc} numberOfLines={2}>
+                                    {act.desc}
+                                  </Text>
+                                )}
+                              </TouchableOpacity>
+                            ) : (
+                              <TouchableOpacity
+                                key={act.id}
+                                activeOpacity={0.8}
+                                disabled={isTyping}
+                                onPress={() => handleMenuActionPress(act)}
+                                style={styles.actionListRow}
+                              >
+                                <Text style={styles.actionEmoji}>{act.icon}</Text>
+                                <View style={styles.actionListTextCol}>
+                                  <Text style={styles.actionListLabel}>{act.label}</Text>
+                                  {Boolean(act.desc) && (
+                                    <Text style={styles.actionListDesc} numberOfLines={2}>
+                                      {act.desc}
+                                    </Text>
+                                  )}
+                                </View>
+                                <ChevronRight size={15} color="#94A3B8" strokeWidth={2.2} />
+                              </TouchableOpacity>
+                            )
+                          )}
+                        </View>
+                      )}
+
                       <View
                         style={[
                           styles.msgMetaRow,
@@ -581,34 +703,23 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
               )}
             </ScrollView>
 
-            {/* 3. CÁC GỢI Ý NHANH (QUICK CHIPS) */}
-            <View style={styles.quickPromptsBar}>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.quickPromptsScroll}
-                keyboardShouldPersistTaps="handled"
-              >
-                {NESTSU_QUICK_PROMPTS.map((chip) => (
-                  <TouchableOpacity
-                    key={chip.id}
-                    style={styles.quickChip}
-                    activeOpacity={0.75}
-                    disabled={isTyping}
-                    onPress={() => void handleSend(chip.prompt)}
-                  >
-                    <Text style={styles.quickChipText}>{chip.label}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            </View>
-
-            {/* 4. THANH NHẬP TIN NHẮN */}
+            {/* 3. THANH NHẬP TIN NHẮN (kèm nút mở nhanh Menu chính, bỏ dải chip tràn bên dưới) */}
             <View style={styles.composerArea}>
               <View style={styles.composerInputBox}>
+                <TouchableOpacity
+                  onPress={handleShowMainMenu}
+                  disabled={isTyping}
+                  activeOpacity={0.75}
+                  style={styles.menuShortcutBtn}
+                  accessibilityLabel="Mở Menu gợi ý NestSu"
+                >
+                  <LayoutGrid size={16} color="#0066FF" strokeWidth={2.2} />
+                </TouchableOpacity>
+
                 <TextInput
+                  ref={inputRef}
                   style={styles.composerInput}
-                  placeholder="Nhập Số HĐ (SG...) hoặc MAC modem..."
+                  placeholder={inputPlaceholder}
                   placeholderTextColor="#94A3B8"
                   value={inputText}
                   onChangeText={setInputText}
@@ -1051,7 +1162,11 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   msgColumn: {
-    maxWidth: '82%',
+    maxWidth: '84%',
+  },
+  msgColumnWide: {
+    width: '88%',
+    maxWidth: '88%',
   },
   msgColumnBot: {
     alignItems: 'flex-start',
@@ -1217,29 +1332,84 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
   },
 
-  // Quick prompt chips
-  quickPromptsBar: {
-    backgroundColor: '#F8FAFC',
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-    paddingVertical: 7,
-  },
-  quickPromptsScroll: {
-    paddingHorizontal: 12,
+  // Nút gợi ý tương tác theo cấp ngay trong hội thoại
+  inlineActionGrid: {
+    marginTop: 8,
+    width: '100%',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
     gap: 7,
   },
-  quickChip: {
+  actionGridCard: {
+    width: '48.2%',
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#BFDBFE',
-    borderRadius: 16,
-    paddingHorizontal: 11,
-    paddingVertical: 5.5,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 3,
+    elevation: 1,
   },
-  quickChipText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: '#0062E6',
+  actionGridTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  actionEmoji: {
+    fontSize: 15,
+  },
+  actionGridLabel: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  actionGridDesc: {
+    fontSize: 10.5,
+    color: '#64748B',
+    marginTop: 3,
+    lineHeight: 14,
+  },
+  inlineActionList: {
+    marginTop: 8,
+    width: '100%',
+    gap: 6,
+  },
+  actionListRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#DBEAFE',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    gap: 9,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 3,
+    elevation: 1,
+  },
+  actionListTextCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  actionListLabel: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#1E3A8A',
+  },
+  actionListDesc: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 1,
+    lineHeight: 15,
   },
 
   // Composer
@@ -1247,8 +1417,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
     borderTopColor: '#E2E8F0',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
   },
   composerInputBox: {
     flexDirection: 'row',
@@ -1257,10 +1427,20 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    paddingLeft: 14,
+    paddingLeft: 6,
     paddingRight: 5,
     paddingVertical: 4,
-    gap: 8,
+    gap: 7,
+  },
+  menuShortcutBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   composerInput: {
     flex: 1,
