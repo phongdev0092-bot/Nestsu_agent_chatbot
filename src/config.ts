@@ -104,6 +104,12 @@ export const CONFIG = {
   GIAO_VIEC_SHEET_ID: '1Sw-qSbLzvVdcW4rj7ywEZBEzKI6w5M82EQeYJUpdx7M',
   GIAO_VIEC_GID: 144919615,
   THONG_BAO_GID: 1123737105,
+
+  // Cấu hình Chatbot NESTSU — Bảng trung gian Google Sheet (Vercel <-> PC Inside Worker)
+  NESTSU_QUEUE_SHEET_ID: '1rpRloJZkKHCkagAp38eOFrVmk_zwBTNCgfUVuM7IfwU',
+  NESTSU_QUEUE_GID: 0,
+  NESTSU_FORCE_SHEET:
+    typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_NESTSU_FORCE_SHEET === '1',
   TAP_DIEM_SHEET_ID: '17QLc9SlfpPPrR-d1R2BkBxA7DmCI5ZCuhmQffP5F6pY',
   TAP_DIEM_SHEET_GID: 1396352881,
   TAP_DIEM_CSV_URL:

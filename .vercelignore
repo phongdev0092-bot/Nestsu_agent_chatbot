@@ -1,0 +1,14 @@
+# Loại trừ các thư mục Python PC Worker, Apps Script & Native mobile khỏi quá trình build Web trên Vercel
+# (tránh Vercel nhận nhầm chatbot_server/requirements.txt thành project Python và bỏ qua npm install)
+chatbot_server/
+backend/
+android/
+ios/
+.expo/
+.nestsu/
+.npm-cache/
+*.apk
+*.aab
+run.bat
+run_nestsu_worker.bat
+scripts/mybae_crypto_helper.py

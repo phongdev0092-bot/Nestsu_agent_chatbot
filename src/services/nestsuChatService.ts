@@ -1,5 +1,14 @@
-import { EmployeeProfile } from './sheetAuthService';
+import { Platform } from 'react-native';
+import { CONFIG } from '../config';
+import { callAppsScriptJsonApi, EmployeeProfile } from './sheetAuthService';
 import { platformRequest } from './platformAuthService';
+
+export interface NestsuHealthStatus {
+  online: boolean;
+  mode: 'local' | 'sheet';
+  workerId?: string;
+  pendingCount?: number;
+}
 
 export interface NestsuResultField {
   label: string;
@@ -184,44 +193,234 @@ function formatElapsed(ms: any): string {
   return `${(n / 1000).toFixed(1)} giây`;
 }
 
-async function runInsideLookup(query: string): Promise<NestsuReply> {
-  const res = await platformRequest<any>('/api/nestsu/lookup', {
-    method: 'POST',
-    body: { query },
-  });
-  if (res.status === 0) {
+function isLocalDevHost(): boolean {
+  if (CONFIG.NESTSU_FORCE_SHEET) return false;
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return false;
+  const host = String(window.location?.hostname || '').toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1';
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function fetchNestsuHealth(email: string): Promise<NestsuHealthStatus> {
+  if (isLocalDevHost()) {
+    try {
+      const localRes = await platformRequest<any>('/api/nestsu/health', { method: 'GET' });
+      if (localRes.ok && localRes.data?.ok) {
+        return { online: true, mode: 'local', workerId: 'localhost' };
+      }
+    } catch {}
+  }
+
+  try {
+    const res = await callAppsScriptJsonApi<{
+      ok?: boolean;
+      workerOnline?: boolean;
+      workerId?: string;
+      pendingCount?: number;
+    }>({
+      action: 'nestsuHealth',
+      token: '',
+      email: String(email || '').trim().toLowerCase(),
+    });
+    if (res?.ok) {
+      return {
+        online: Boolean(res.workerOnline),
+        mode: 'sheet',
+        workerId: res.workerId || undefined,
+        pendingCount: Number(res.pendingCount || 0),
+      };
+    }
+  } catch {}
+
+  return { online: false, mode: 'sheet' };
+}
+
+async function runSheetQueueLookup(
+  query: string,
+  kind: NestsuQueryKind,
+  profile: EmployeeProfile,
+  onProgress?: (label: string) => void
+): Promise<NestsuReply> {
+  const email = String(profile?.email || '').trim().toLowerCase();
+  onProgress?.('Đang gửi yêu cầu lên hàng đợi NESTSU...');
+
+  let enqueueRes: any;
+  try {
+    enqueueRes = await callAppsScriptJsonApi<any>({
+      action: 'nestsuEnqueue',
+      token: '',
+      email,
+      query,
+    });
+  } catch (err) {
     return {
       tag: 'Lỗi kết nối',
       isError: true,
-      text: 'Không kết nối được máy chủ ứng dụng. Kiểm tra lại run.bat đang chạy.',
+      text:
+        err instanceof Error
+          ? `Không kết nối được Google Apps Script: ${err.message}`
+          : 'Không kết nối được Google Apps Script.',
     };
   }
-  const data = res.data;
-  if (!res.ok || !data?.ok) {
+
+  if (!enqueueRes?.ok) {
+    const rawMsg = String(enqueueRes?.msg || '').trim();
+    if (/action không hợp lệ|unsupported action/i.test(rawMsg)) {
+      return {
+        tag: 'Chưa cập nhật GAS',
+        isError: true,
+        text: 'Google Apps Script (Code.gs) chưa được deploy bản mới cho Chatbot NESTSU. Hãy dán backend/Code.gs và Deploy New version.',
+      };
+    }
     return {
-      tag: res.status === 503 ? 'Dịch vụ chưa chạy' : 'Không có kết quả',
+      tag: enqueueRes?.workerOffline ? 'PC Inside đang tắt' : 'Không thể gửi',
       isError: true,
-      text: data?.error || res.error || 'Tra cứu thất bại, vui lòng thử lại.',
+      text:
+        rawMsg ||
+        'Máy PC kết nối Inside hiện chưa chạy worker NESTSU. Vui lòng bật run_nestsu_worker.bat trên PC mở Inside.',
     };
   }
-  return data.type === 'mac' ? buildMacReply(data) : buildShdReply(data);
+
+  const jobId = String(enqueueRes.jobId || '').trim();
+  if (!jobId) {
+    return {
+      tag: 'Lỗi hàng đợi',
+      isError: true,
+      text: 'Không nhận được mã Job ID từ hàng đợi Google Sheet.',
+    };
+  }
+
+  onProgress?.('Đã xếp hàng • Chờ máy PC Inside tiếp nhận...');
+
+  const deadline = Date.now() + 92000;
+  while (Date.now() < deadline) {
+    await sleep(2000);
+    let stRes: any;
+    try {
+      stRes = await callAppsScriptJsonApi<any>({
+        action: 'nestsuStatus',
+        token: '',
+        email,
+        jobId,
+      });
+    } catch {
+      continue;
+    }
+
+    if (!stRes?.ok) {
+      return {
+        tag: 'Lỗi tra cứu',
+        isError: true,
+        text: stRes?.msg || 'Không đọc được trạng thái tra cứu từ hàng đợi.',
+      };
+    }
+
+    const st = String(stRes.status || '').toUpperCase();
+    if (st === 'PENDING') {
+      if (stRes.workerOnline === false) {
+        return {
+          tag: 'PC Inside ngoại tuyến',
+          isError: true,
+          text: 'Máy PC kết nối Inside vừa ngắt kết nối. Vui lòng kiểm tra lại run_nestsu_worker.bat trên PC.',
+        };
+      }
+      onProgress?.('Đã xếp hàng • Chờ máy PC Inside tiếp nhận...');
+      continue;
+    }
+
+    if (st === 'PROCESSING') {
+      onProgress?.(
+        kind === 'shd'
+          ? `PC Inside đang tra cứu HĐ ${query}...`
+          : `PC Inside đang tra cứu MAC ${query}...`
+      );
+      continue;
+    }
+
+    if (st === 'DONE') {
+      const payload = stRes.result;
+      if (payload && typeof payload === 'object') {
+        return payload.type === 'mac' ? buildMacReply(payload) : buildShdReply(payload);
+      }
+      return {
+        tag: 'Không có dữ liệu',
+        isError: true,
+        text: stRes.errorMsg || 'Tra cứu hoàn tất nhưng không có dữ liệu trả về.',
+      };
+    }
+
+    if (st === 'ERROR') {
+      return {
+        tag: 'Không có kết quả',
+        isError: true,
+        text: stRes.errorMsg || 'Tra cứu trên Inside không thành công.',
+      };
+    }
+
+    if (st === 'EXPIRED') {
+      return {
+        tag: 'Hết thời gian chờ',
+        isError: true,
+        text: 'Yêu cầu tra cứu đã hết hạn do máy PC Inside chưa kịp nhận. Vui lòng thử lại.',
+      };
+    }
+  }
+
+  return {
+    tag: 'Quá thời gian chờ',
+    isError: true,
+    text: 'Tra cứu mất quá 90 giây chưa có phản hồi từ máy PC Inside. Vui lòng kiểm tra cửa sổ worker trên PC và thử lại.',
+  };
+}
+
+async function runInsideLookup(
+  query: string,
+  kind: NestsuQueryKind,
+  profile: EmployeeProfile,
+  onProgress?: (label: string) => void
+): Promise<NestsuReply> {
+  if (isLocalDevHost()) {
+    const res = await platformRequest<any>('/api/nestsu/lookup', {
+      method: 'POST',
+      body: { query },
+    });
+    // Nếu local server/8090 không chạy hoặc trả 404/503 -> tự động chuyển qua Google Sheet Queue
+    if (res.status !== 0 && res.status !== 404 && res.status !== 503) {
+      const data = res.data;
+      if (!res.ok || !data?.ok) {
+        return {
+          tag: 'Không có kết quả',
+          isError: true,
+          text: data?.error || res.error || 'Tra cứu thất bại, vui lòng thử lại.',
+        };
+      }
+      return data.type === 'mac' ? buildMacReply(data) : buildShdReply(data);
+    }
+  }
+
+  return runSheetQueueLookup(query, kind, profile, onProgress);
 }
 
 /**
  * Điểm kết nối trung tâm cho chức năng của Chatbot NESTSU:
- * - Số hợp đồng (SGxxxxxxx) / MAC modem -> tra cứu Inside FPT (Quản lý hợp đồng > Tình trạng)
- *   qua `/api/nestsu/lookup` (dịch vụ Python `chatbot_server/nestsu_api.py`).
+ * - Trên localhost (có nestsu_api.py): gọi trực tiếp `/api/nestsu/lookup`.
+ * - Trên Vercel / Mobile / khi local API chưa bật: tự động đi qua hàng đợi Google Sheet
+ *   (`Nestsu_Queue`) để PC mở Inside (`nestsu_sheet_worker.py`) xử lý và trả kết quả.
  */
 export async function requestNestsuReply(
   userText: string,
   context: {
     profile: EmployeeProfile;
     history: NestsuMessage[];
+    onProgress?: (label: string) => void;
   }
 ): Promise<NestsuReply> {
   const query = detectNestsuQuery(userText);
   if (query) {
-    return runInsideLookup(query.value);
+    return runInsideLookup(query.value, query.kind, context.profile, context.onProgress);
   }
 
   await new Promise((resolve) => setTimeout(resolve, 350));

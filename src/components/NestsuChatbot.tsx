@@ -31,9 +31,11 @@ import {
 } from './AppIcon';
 import {
   createInitialNestsuMessages,
+  fetchNestsuHealth,
   formatChatTime,
   getNestsuPendingLabel,
   NESTSU_QUICK_PROMPTS,
+  NestsuHealthStatus,
   NestsuMessage,
   requestNestsuReply,
 } from '../services/nestsuChatService';
@@ -180,6 +182,11 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
   const [inputText, setInputText] = useState<string>('');
   const [isTyping, setIsTyping] = useState<boolean>(false);
   const [pendingLabel, setPendingLabel] = useState<string>('NESTSU đang phản hồi...');
+  const [workerHealth, setWorkerHealth] = useState<(NestsuHealthStatus & { checked: boolean })>({
+    checked: false,
+    online: true,
+    mode: 'sheet',
+  });
 
   const scrollRef = useRef<ScrollView | null>(null);
   const panelAnim = useRef(new Animated.Value(0)).current;
@@ -216,6 +223,26 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
       useNativeDriver: USE_NATIVE_DRIVER,
     }).start();
   }, [isOpen, panelAnim]);
+
+  // Kiểm tra trạng thái online của PC Inside Worker khi mở khung chat (và mỗi 30s khi đang mở)
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    const checkHealth = async () => {
+      const h = await fetchNestsuHealth(profile.email);
+      if (active) {
+        setWorkerHealth({ ...h, checked: true });
+      }
+    };
+    void checkHealth();
+    const timer = setInterval(() => {
+      void checkHealth();
+    }, 30000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [isOpen, profile.email]);
 
   const handleOpenChat = () => {
     setIsOpen(true);
@@ -256,6 +283,7 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
       const reply = await requestNestsuReply(content, {
         profile,
         history: updatedHistory,
+        onProgress: (label) => setPendingLabel(label),
       });
       const botMsg: NestsuMessage = {
         id: `bot-${Date.now()}`,
@@ -338,7 +366,13 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
               <View style={styles.headerLeft}>
                 <View style={styles.headerAvatarWrap}>
                   <NestsuAvatarSvg size={40} />
-                  <View style={styles.onlineDotHeader} />
+                  <View
+                    style={[
+                      styles.onlineDotHeader,
+                      workerHealth.checked &&
+                        !workerHealth.online && { backgroundColor: '#F59E0B' },
+                    ]}
+                  />
                 </View>
                 <View style={styles.headerTitleCol}>
                   <View style={styles.headerNameRow}>
@@ -349,7 +383,13 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
                     </View>
                   </View>
                   <Text style={styles.headerSubtitleText} numberOfLines={1}>
-                    Trợ lý vận hành thông minh • Trực tuyến
+                    {!workerHealth.checked
+                      ? 'Trợ lý vận hành • Đang kiểm tra kết nối...'
+                      : workerHealth.online
+                      ? workerHealth.mode === 'local'
+                        ? 'Tra cứu Inside trực tiếp • Trực tuyến'
+                        : 'PC Inside trực tuyến • Sẵn sàng tra cứu'
+                      : 'PC Inside đang ngoại tuyến (chưa bật Worker)'}
                   </Text>
                 </View>
               </View>

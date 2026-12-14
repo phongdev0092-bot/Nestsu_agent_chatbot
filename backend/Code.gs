@@ -156,6 +156,25 @@ const THONG_BAO = {
   HEADER_ROW: 1
 };
 
+// Sheet hàng đợi trung gian Chatbot NESTSU (Vercel <-> PC Inside Worker)
+const NESTSU_QUEUE = {
+  SHEET_ID: '1rpRloJZkKHCkagAp38eOFrVmk_zwBTNCgfUVuM7IfwU',
+  GID: 0,
+  HEADER_ROW: 1,
+  STATUS_PENDING: 'PENDING',
+  STATUS_PROCESSING: 'PROCESSING',
+  STATUS_DONE: 'DONE',
+  STATUS_ERROR: 'ERROR',
+  STATUS_EXPIRED: 'EXPIRED',
+  PENDING_TTL_SEC: 90,
+  PROCESSING_TTL_SEC: 120,
+  HEARTBEAT_TTL_SEC: 90,
+  HEARTBEAT_CACHE_KEY: 'NESTSU_WORKER_HEARTBEAT_V1',
+  SECRET_PROP_KEY: 'NESTSU_WORKER_SECRET',
+  MAX_KEEP_ROWS: 200,
+  PII_PURGE_HOURS: 24
+};
+
 // Sheet Lịch trực / Off theo Block
 const LICHTRUC = {
   SHEET_ID: '1qd8O1bqbtHmbPUO_HhZv07YS9c27bo1QMWh4yvmQr2U',
@@ -243,6 +262,12 @@ function handleJsonApi_(req) {
     case 'assignTaskCancel':       res = apiAssignTaskCancel(req.token, req.taskId, req.email); break;
     case 'assignNotificationList': res = apiAssignNotificationList(req.token, req.email); break;
     case 'assignNotificationRead': res = apiAssignNotificationRead(req.token, req.notifId, req.markAll, req.email); break;
+    // API Chatbot NESTSU (Google Sheet Queue Bridge cho Vercel <-> PC Inside)
+    case 'nestsuHealth':           res = apiNestsuHealth(req.token, req.email); break;
+    case 'nestsuEnqueue':          res = apiNestsuEnqueue(req.token, req.query, req.email); break;
+    case 'nestsuStatus':           res = apiNestsuStatus(req.token, req.jobId, req.email); break;
+    case 'nestsuClaim':            res = apiNestsuClaim(req.workerSecret, req.workerId); break;
+    case 'nestsuComplete':         res = apiNestsuComplete(req.workerSecret, req.jobId, req.status, req.resultJson, req.errorMsg, req.workerId); break;
     default:                 res = { ok: false, msg: 'Action không hợp lệ: ' + action };
   }
   return jsonOut_(res);
@@ -2791,6 +2816,445 @@ function apiAssignNotificationRead(token, notifId, markAll, emailHint) {
 
     if (updated > 0) SpreadsheetApp.flush();
     return { ok: true, updated: updated };
+  } catch (e) {
+    return serverError_(e);
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+/* ===================== CHATBOT NESTSU - GOOGLE SHEET QUEUE BRIDGE (VERCEL <-> PC INSIDE) ===================== */
+
+const NESTSU_QUEUE_SCHEMA_ = [
+  { key: 'jobId', label: 'Job ID', aliases: ['job id', 'job_id', 'ma job', 'id'] },
+  { key: 'createdAt', label: 'Thời Gian Tạo', aliases: ['thời gian tạo', 'thoi gian tao', 'created_at', 'thời gian'] },
+  { key: 'userEmail', label: 'Người Hỏi Mail', aliases: ['người hỏi mail', 'nguoi hoi mail', 'user_email', 'email'] },
+  { key: 'userName', label: 'Người Hỏi Tên', aliases: ['người hỏi tên', 'nguoi hoi ten', 'user_name', 'họ tên'] },
+  { key: 'kind', label: 'Loại Tra Cứu', aliases: ['loại tra cứu', 'loai tra cuu', 'kind', 'type'] },
+  { key: 'query', label: 'Giá Trị Tra Cứu', aliases: ['giá trị tra cứu', 'gia tri tra cuu', 'query', 'shd/mac'] },
+  { key: 'status', label: 'Trạng Thái', aliases: ['trạng thái', 'trang thai', 'status', 'tình trạng'] },
+  { key: 'workerId', label: 'Worker ID', aliases: ['worker id', 'worker_id', 'máy xử lý'] },
+  { key: 'startedAt', label: 'Thời Gian Bắt Đầu', aliases: ['thời gian bắt đầu', 'thoi gian bat dau', 'started_at'] },
+  { key: 'completedAt', label: 'Thời Gian Hoàn Thành', aliases: ['thời gian hoàn thành', 'thoi gian hoan thanh', 'completed_at'] },
+  { key: 'resultJson', label: 'Kết Quả JSON', aliases: ['kết quả json', 'ket qua json', 'result_json', 'kết quả'] },
+  { key: 'errorMsg', label: 'Lỗi / Ghi Chú', aliases: ['lỗi / ghi chú', 'loi / ghi chu', 'error', 'error_msg', 'ghi chú'] }
+];
+
+/**
+ * Chạy hàm này 1 LẦN trong trình soạn thảo Apps Script (chọn "setupNestsuWorkerSecret" -> bấm Run):
+ * - Tự tạo 12 cột tiêu đề trên Sheet Nestsu_Queue (1rpRloJZkKHCkagAp38eOFrVmk_zwBTNCgfUVuM7IfwU).
+ * - Tự sinh mã bí mật NESTSU_WORKER_SECRET (nếu chưa có) và in ra Execution Log để dán vào file .env trên PC.
+ */
+function setupNestsuWorkerSecret() {
+  const props = PropertiesService.getScriptProperties();
+  let secret = String(props.getProperty(NESTSU_QUEUE.SECRET_PROP_KEY) || '').trim();
+  if (!secret) {
+    secret = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 16);
+    props.setProperty(NESTSU_QUEUE.SECRET_PROP_KEY, secret);
+    Logger.log('=== DA TAO MOI NESTSU_WORKER_SECRET ===');
+  } else {
+    Logger.log('=== NESTSU_WORKER_SECRET HIEN TAI ===');
+  }
+  Logger.log('Copy dong duoi day dan vao file .env cua MobileApp_v2 tren PC:');
+  Logger.log('NESTSU_WORKER_SECRET=' + secret);
+
+  const sh = getSheetByGidRequired_(NESTSU_QUEUE.SHEET_ID, NESTSU_QUEUE.GID, 'Nestsu_Queue');
+  ensureSchemaColumns_(sh, NESTSU_QUEUE.HEADER_ROW, NESTSU_QUEUE_SCHEMA_);
+  Logger.log('Da khoi tao san 12 cot tieu de cho Sheet Nestsu_Queue (GID=' + NESTSU_QUEUE.GID + ').');
+  return secret;
+}
+
+function verifyNestsuWorkerSecret_(providedSecret) {
+  const expected = String(PropertiesService.getScriptProperties().getProperty(NESTSU_QUEUE.SECRET_PROP_KEY) || '').trim();
+  if (!expected) {
+    return {
+      ok: false,
+      msg: 'Chưa khởi tạo NESTSU_WORKER_SECRET trên Apps Script. Hãy chạy hàm setupNestsuWorkerSecret() 1 lần trong Apps Script.'
+    };
+  }
+  const actual = String(providedSecret || '').trim();
+  if (!actual || actual.length !== expected.length) {
+    return { ok: false, msg: 'Sai NESTSU_WORKER_SECRET.' };
+  }
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) {
+    diff |= expected.charCodeAt(i) ^ actual.charCodeAt(i);
+  }
+  if (diff !== 0) {
+    return { ok: false, msg: 'Sai NESTSU_WORKER_SECRET.' };
+  }
+  return { ok: true };
+}
+
+function detectNestsuQuery_(raw) {
+  const compact = String(raw || '').replace(/\s+/g, '').toUpperCase();
+  if (/^SG[A-Z0-9]{5,12}$/.test(compact)) {
+    return { kind: 'shd', value: compact };
+  }
+  const lower = String(raw || '').trim().toLowerCase();
+  if (/^[0-9a-f:\-.\s]+$/.test(lower)) {
+    const hex = lower.replace(/[^0-9a-f]/g, '');
+    if (hex.length === 12) {
+      const mac = hex.match(/.{2}/g).join(':');
+      return { kind: 'mac', value: mac };
+    }
+  }
+  return null;
+}
+
+function parseVnDateMs_(str) {
+  const m = String(str || '').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{1,2}):(\d{1,2})$/);
+  if (!m) return 0;
+  const iso = m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2) + 'T' +
+    ('0' + m[4]).slice(-2) + ':' + ('0' + m[5]).slice(-2) + ':' + ('0' + m[6]).slice(-2) + '+07:00';
+  const ts = Date.parse(iso);
+  return isNaN(ts) ? 0 : ts;
+}
+
+function recordNestsuHeartbeat_(workerId) {
+  try {
+    const payload = JSON.stringify({
+      workerId: String(workerId || 'PC-WORKER').trim().slice(0, 60),
+      ts: Date.now()
+    });
+    CacheService.getScriptCache().put(
+      NESTSU_QUEUE.HEARTBEAT_CACHE_KEY,
+      payload,
+      NESTSU_QUEUE.HEARTBEAT_TTL_SEC
+    );
+  } catch (x) {}
+}
+
+function getNestsuHeartbeat_() {
+  try {
+    const raw = CacheService.getScriptCache().get(NESTSU_QUEUE.HEARTBEAT_CACHE_KEY);
+    if (!raw) return { online: false, workerId: '', lastSeenMs: 0 };
+    const parsed = JSON.parse(raw);
+    const ts = Number(parsed.ts || 0);
+    const ageSec = (Date.now() - ts) / 1000;
+    return {
+      online: ageSec >= 0 && ageSec <= NESTSU_QUEUE.HEARTBEAT_TTL_SEC,
+      workerId: String(parsed.workerId || ''),
+      lastSeenMs: ts
+    };
+  } catch (x) {
+    return { online: false, workerId: '', lastSeenMs: 0 };
+  }
+}
+
+function pruneNestsuQueue_(sh, meta) {
+  try {
+    const c = meta.colMap;
+    const totalRows = sh.getLastRow() - NESTSU_QUEUE.HEADER_ROW;
+    if (totalRows <= 0) return;
+
+    // 1. Xóa bớt các dòng quá cũ vượt quá MAX_KEEP_ROWS để Sheet luôn nhẹ & nhanh
+    if (totalRows > NESTSU_QUEUE.MAX_KEEP_ROWS) {
+      const delCount = totalRows - NESTSU_QUEUE.MAX_KEEP_ROWS;
+      sh.deleteRows(NESTSU_QUEUE.HEADER_ROW + 1, delCount);
+    }
+
+    // 2. Xóa nội dung kết quả JSON chứa PII (CCCD/Địa chỉ) cũ hơn PII_PURGE_HOURS
+    const remainRows = sh.getLastRow() - NESTSU_QUEUE.HEADER_ROW;
+    if (remainRows <= 0) return;
+    const vals = sh.getRange(NESTSU_QUEUE.HEADER_ROW + 1, 1, remainRows, meta.width).getDisplayValues();
+    const cutoffMs = Date.now() - NESTSU_QUEUE.PII_PURGE_HOURS * 3600 * 1000;
+    for (let i = 0; i < vals.length; i++) {
+      const resJson = String(vals[i][c.resultJson] || '').trim();
+      if (!resJson || resJson === '[PURGED]') continue;
+      const ts = parseVnDateMs_(vals[i][c.createdAt]);
+      if (ts > 0 && ts < cutoffMs) {
+        sh.getRange(NESTSU_QUEUE.HEADER_ROW + 1 + i, c.resultJson + 1).setNumberFormat('@').setValue('[PURGED]');
+      }
+    }
+  } catch (x) {}
+}
+
+function apiNestsuHealth(token, emailHint) {
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn.' };
+    const hb = getNestsuHeartbeat_();
+    let pendingCount = 0;
+    try {
+      const sh = getSheetByGidRequired_(NESTSU_QUEUE.SHEET_ID, NESTSU_QUEUE.GID, 'Nestsu_Queue');
+      const totalRows = sh.getLastRow() - NESTSU_QUEUE.HEADER_ROW;
+      if (totalRows > 0) {
+        const meta = ensureSchemaColumns_(sh, NESTSU_QUEUE.HEADER_ROW, NESTSU_QUEUE_SCHEMA_);
+        const startRow = Math.max(NESTSU_QUEUE.HEADER_ROW + 1, sh.getLastRow() - 30);
+        const count = sh.getLastRow() - startRow + 1;
+        const stVals = sh.getRange(startRow, meta.colMap.status + 1, count, 1).getDisplayValues();
+        for (let i = 0; i < stVals.length; i++) {
+          const st = String(stVals[i][0] || '').trim().toUpperCase();
+          if (st === NESTSU_QUEUE.STATUS_PENDING || st === NESTSU_QUEUE.STATUS_PROCESSING) {
+            pendingCount++;
+          }
+        }
+      }
+    } catch (x) {}
+
+    return {
+      ok: true,
+      workerOnline: hb.online,
+      workerId: hb.workerId,
+      lastSeenMs: hb.lastSeenMs,
+      pendingCount: pendingCount
+    };
+  } catch (e) {
+    return serverError_(e);
+  }
+}
+
+function apiNestsuEnqueue(token, rawQuery, emailHint) {
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+
+    const parsed = detectNestsuQuery_(rawQuery);
+    if (!parsed) {
+      return {
+        ok: false,
+        msg: 'Định dạng không hợp lệ. Gửi Số HĐ dạng SGxxxxxxx hoặc MAC modem dạng 5c:18:dd:27:d2:11.'
+      };
+    }
+
+    const hb = getNestsuHeartbeat_();
+    if (!hb.online) {
+      return {
+        ok: false,
+        workerOffline: true,
+        workerOnline: false,
+        msg: 'Máy PC kết nối Inside hiện chưa chạy worker NESTSU (hoặc đang tắt). Vui lòng mở run_nestsu_worker.bat trên máy PC mở Inside rồi thử lại.'
+      };
+    }
+
+    lock.waitLock(15000);
+    locked = true;
+
+    const sh = getSheetByGidRequired_(NESTSU_QUEUE.SHEET_ID, NESTSU_QUEUE.GID, 'Nestsu_Queue');
+    const meta = ensureSchemaColumns_(sh, NESTSU_QUEUE.HEADER_ROW, NESTSU_QUEUE_SCHEMA_);
+    const c = meta.colMap;
+
+    const now = new Date();
+    const jobId = 'NS-' + Utilities.formatDate(now, 'Asia/Ho_Chi_Minh', 'yyyyMMddHHmmss') + '-' + String(Math.floor(Math.random() * 9000) + 1000);
+    const nowStr = fmtNowVn_();
+
+    const row = new Array(meta.width);
+    for (let i = 0; i < row.length; i++) row[i] = '';
+    row[c.jobId] = jobId;
+    row[c.createdAt] = nowStr;
+    row[c.userEmail] = s.email;
+    row[c.userName] = s.emp.profile.name || s.email;
+    row[c.kind] = parsed.kind;
+    row[c.query] = parsed.value;
+    row[c.status] = NESTSU_QUEUE.STATUS_PENDING;
+
+    const targetRow = Math.max(NESTSU_QUEUE.HEADER_ROW + 1, sh.getLastRow() + 1);
+    if (targetRow > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), targetRow - sh.getMaxRows());
+    sh.getRange(targetRow, 1, 1, meta.width).setNumberFormat('@').setValues([row]);
+    SpreadsheetApp.flush();
+
+    return {
+      ok: true,
+      jobId: jobId,
+      kind: parsed.kind,
+      query: parsed.value,
+      status: NESTSU_QUEUE.STATUS_PENDING,
+      workerOnline: true,
+      workerId: hb.workerId
+    };
+  } catch (e) {
+    return serverError_(e);
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+function apiNestsuStatus(token, jobId, emailHint) {
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn.' };
+    const cleanId = String(jobId || '').trim();
+    if (!cleanId) return { ok: false, msg: 'Thiếu Job ID.' };
+
+    const sh = getSheetByGidRequired_(NESTSU_QUEUE.SHEET_ID, NESTSU_QUEUE.GID, 'Nestsu_Queue');
+    const meta = ensureSchemaColumns_(sh, NESTSU_QUEUE.HEADER_ROW, NESTSU_QUEUE_SCHEMA_);
+    const c = meta.colMap;
+    const totalRows = sh.getLastRow() - NESTSU_QUEUE.HEADER_ROW;
+    if (totalRows <= 0) return { ok: false, msg: 'Không tìm thấy yêu cầu ' + cleanId };
+
+    const vals = sh.getRange(NESTSU_QUEUE.HEADER_ROW + 1, 1, totalRows, meta.width).getDisplayValues();
+    let hitIdx = -1;
+    for (let i = vals.length - 1; i >= 0; i--) {
+      if (String(vals[i][c.jobId] || '').trim() === cleanId) {
+        hitIdx = i;
+        break;
+      }
+    }
+    if (hitIdx < 0) return { ok: false, msg: 'Không tìm thấy yêu cầu ' + cleanId };
+
+    const r = vals[hitIdx];
+    const ownerEmail = normEmail_(r[c.userEmail] || '');
+    if (ownerEmail !== s.email && s.role !== 'Admin') {
+      return { ok: false, msg: 'Bạn không có quyền xem kết quả yêu cầu này.' };
+    }
+
+    let status = String(r[c.status] || NESTSU_QUEUE.STATUS_PENDING).trim().toUpperCase();
+    const createdMs = parseVnDateMs_(r[c.createdAt]);
+    if (status === NESTSU_QUEUE.STATUS_PENDING && createdMs > 0 && (Date.now() - createdMs) > NESTSU_QUEUE.PENDING_TTL_SEC * 1000) {
+      status = NESTSU_QUEUE.STATUS_EXPIRED;
+      sh.getRange(NESTSU_QUEUE.HEADER_ROW + 1 + hitIdx, c.status + 1).setNumberFormat('@').setValue(NESTSU_QUEUE.STATUS_EXPIRED);
+    }
+
+    let parsedResult = null;
+    const rawJson = String(r[c.resultJson] || '').trim();
+    if (rawJson && rawJson !== '[PURGED]' && rawJson.charAt(0) === '{') {
+      try { parsedResult = JSON.parse(rawJson); } catch (x) {}
+    }
+
+    const hb = getNestsuHeartbeat_();
+    return {
+      ok: true,
+      jobId: cleanId,
+      kind: String(r[c.kind] || '').trim(),
+      query: String(r[c.query] || '').trim(),
+      status: status,
+      workerId: String(r[c.workerId] || '').trim(),
+      startedAt: String(r[c.startedAt] || '').trim(),
+      completedAt: String(r[c.completedAt] || '').trim(),
+      result: parsedResult,
+      errorMsg: String(r[c.errorMsg] || '').trim(),
+      workerOnline: hb.online
+    };
+  } catch (e) {
+    return serverError_(e);
+  }
+}
+
+function apiNestsuClaim(workerSecret, workerId) {
+  const auth = verifyNestsuWorkerSecret_(workerSecret);
+  if (!auth.ok) return auth;
+
+  const cleanWorker = String(workerId || 'PC-WORKER').trim().slice(0, 60);
+  recordNestsuHeartbeat_(cleanWorker);
+
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    lock.waitLock(12000);
+    locked = true;
+
+    const sh = getSheetByGidRequired_(NESTSU_QUEUE.SHEET_ID, NESTSU_QUEUE.GID, 'Nestsu_Queue');
+    const meta = ensureSchemaColumns_(sh, NESTSU_QUEUE.HEADER_ROW, NESTSU_QUEUE_SCHEMA_);
+    const c = meta.colMap;
+    const totalRows = sh.getLastRow() - NESTSU_QUEUE.HEADER_ROW;
+    if (totalRows <= 0) return { ok: true, job: null };
+
+    const vals = sh.getRange(NESTSU_QUEUE.HEADER_ROW + 1, 1, totalRows, meta.width).getDisplayValues();
+    const nowMs = Date.now();
+    const nowStr = fmtNowVn_();
+
+    let pickedIdx = -1;
+    for (let i = 0; i < vals.length; i++) {
+      const st = String(vals[i][c.status] || '').trim().toUpperCase();
+      if (st === NESTSU_QUEUE.STATUS_PENDING) {
+        const createdMs = parseVnDateMs_(vals[i][c.createdAt]);
+        if (createdMs > 0 && (nowMs - createdMs) > NESTSU_QUEUE.PENDING_TTL_SEC * 1000) {
+          sh.getRange(NESTSU_QUEUE.HEADER_ROW + 1 + i, c.status + 1).setNumberFormat('@').setValue(NESTSU_QUEUE.STATUS_EXPIRED);
+          continue;
+        }
+        if (pickedIdx < 0) pickedIdx = i;
+      } else if (st === NESTSU_QUEUE.STATUS_PROCESSING) {
+        const startedMs = parseVnDateMs_(vals[i][c.startedAt]) || parseVnDateMs_(vals[i][c.createdAt]);
+        if (startedMs > 0 && (nowMs - startedMs) > NESTSU_QUEUE.PROCESSING_TTL_SEC * 1000) {
+          const rowNum = NESTSU_QUEUE.HEADER_ROW + 1 + i;
+          sh.getRange(rowNum, c.status + 1).setNumberFormat('@').setValue(NESTSU_QUEUE.STATUS_ERROR);
+          sh.getRange(rowNum, c.errorMsg + 1).setNumberFormat('@').setValue('Quá thời gian xử lý trên PC Inside (timeout).');
+          sh.getRange(rowNum, c.completedAt + 1).setNumberFormat('@').setValue(nowStr);
+        }
+      }
+    }
+
+    if (pickedIdx < 0) return { ok: true, job: null };
+
+    const rowNum = NESTSU_QUEUE.HEADER_ROW + 1 + pickedIdx;
+    sh.getRange(rowNum, c.status + 1).setNumberFormat('@').setValue(NESTSU_QUEUE.STATUS_PROCESSING);
+    sh.getRange(rowNum, c.workerId + 1).setNumberFormat('@').setValue(cleanWorker);
+    sh.getRange(rowNum, c.startedAt + 1).setNumberFormat('@').setValue(nowStr);
+    SpreadsheetApp.flush();
+
+    const r = vals[pickedIdx];
+    return {
+      ok: true,
+      job: {
+        jobId: String(r[c.jobId] || '').trim(),
+        kind: String(r[c.kind] || '').trim(),
+        query: String(r[c.query] || '').trim(),
+        userEmail: normEmail_(r[c.userEmail] || ''),
+        userName: String(r[c.userName] || '').trim(),
+        createdAt: String(r[c.createdAt] || '').trim()
+      }
+    };
+  } catch (e) {
+    return serverError_(e);
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+function apiNestsuComplete(workerSecret, jobId, status, resultJson, errorMsg, workerId) {
+  const auth = verifyNestsuWorkerSecret_(workerSecret);
+  if (!auth.ok) return auth;
+
+  recordNestsuHeartbeat_(workerId);
+  const cleanId = String(jobId || '').trim();
+  if (!cleanId) return { ok: false, msg: 'Thiếu Job ID.' };
+
+  const normStatus = String(status || NESTSU_QUEUE.STATUS_DONE).trim().toUpperCase();
+  const finalStatus = normStatus === NESTSU_QUEUE.STATUS_ERROR ? NESTSU_QUEUE.STATUS_ERROR : NESTSU_QUEUE.STATUS_DONE;
+
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    lock.waitLock(15000);
+    locked = true;
+
+    const sh = getSheetByGidRequired_(NESTSU_QUEUE.SHEET_ID, NESTSU_QUEUE.GID, 'Nestsu_Queue');
+    const meta = ensureSchemaColumns_(sh, NESTSU_QUEUE.HEADER_ROW, NESTSU_QUEUE_SCHEMA_);
+    const c = meta.colMap;
+    const totalRows = sh.getLastRow() - NESTSU_QUEUE.HEADER_ROW;
+    if (totalRows <= 0) return { ok: false, msg: 'Không tìm thấy Job ' + cleanId };
+
+    const vals = sh.getRange(NESTSU_QUEUE.HEADER_ROW + 1, 1, totalRows, meta.width).getDisplayValues();
+    let hitIdx = -1;
+    for (let i = vals.length - 1; i >= 0; i--) {
+      if (String(vals[i][c.jobId] || '').trim() === cleanId) {
+        hitIdx = i;
+        break;
+      }
+    }
+    if (hitIdx < 0) return { ok: false, msg: 'Không tìm thấy Job ' + cleanId };
+
+    const rowNum = NESTSU_QUEUE.HEADER_ROW + 1 + hitIdx;
+    const nowStr = fmtNowVn_();
+    const jsonText = typeof resultJson === 'string'
+      ? resultJson
+      : (resultJson ? JSON.stringify(resultJson) : '');
+
+    sh.getRange(rowNum, c.status + 1).setNumberFormat('@').setValue(finalStatus);
+    sh.getRange(rowNum, c.completedAt + 1).setNumberFormat('@').setValue(nowStr);
+    if (jsonText) {
+      sh.getRange(rowNum, c.resultJson + 1).setNumberFormat('@').setValue(jsonText.slice(0, 48000));
+    }
+    if (errorMsg) {
+      sh.getRange(rowNum, c.errorMsg + 1).setNumberFormat('@').setValue(String(errorMsg).slice(0, 1000));
+    }
+    SpreadsheetApp.flush();
+
+    pruneNestsuQueue_(sh, meta);
+    return { ok: true, jobId: cleanId, status: finalStatus };
   } catch (e) {
     return serverError_(e);
   } finally {

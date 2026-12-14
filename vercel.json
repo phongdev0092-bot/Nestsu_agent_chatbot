@@ -1,5 +1,6 @@
 {
-  "buildCommand": "npm run build:web",
+  "installCommand": "npm install",
+  "buildCommand": "EXPO_NO_TELEMETRY=1 npm run build:web",
   "outputDirectory": "dist",
   "framework": null,
   "rewrites": [
