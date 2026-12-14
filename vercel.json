@@ -1,6 +1,7 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "installCommand": "npm install",
-  "buildCommand": "EXPO_NO_TELEMETRY=1 npm run build:web",
+  "buildCommand": "npx expo export -p web && pwd && ls -la && ls -la dist",
   "outputDirectory": "dist",
   "framework": null,
   "rewrites": [
