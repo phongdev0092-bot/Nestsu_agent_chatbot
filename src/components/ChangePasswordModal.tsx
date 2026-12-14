@@ -23,22 +23,20 @@ import {
   X,
 } from './AppIcon';
 import { useAuthTheme } from '../contexts/AuthThemeContext';
-import { resolvePlatformAuthError } from '../i18n/authStrings';
-import { apiPlatformChangePassword } from '../services/platformAuthService';
+import { changePasswordSha256 } from '../services/sheetAuthService';
 import { AUTH_METRICS } from '../theme/authTokens';
-import {
-  evaluatePasswordRules,
-  formatCountdown,
-} from '../utils/passwordRules';
+import { formatCountdown } from '../utils/passwordRules';
 
 export interface ChangePasswordModalProps {
   visible: boolean;
+  email: string;
   onClose: () => void;
   onSuccess?: (message: string) => void;
 }
 
 export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   visible,
+  email,
   onClose,
   onSuccess,
 }) => {
@@ -90,10 +88,17 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
     return () => clearInterval(timer);
   }, [lockSeconds]);
 
-  const rules = useMemo(
-    () => evaluatePasswordRules(newPassword, confirmPassword),
-    [newPassword, confirmPassword]
-  );
+  const rules = useMemo(() => {
+    const minLen = newPassword.length >= 6;
+    const diffFromOld = newPassword.length > 0 && newPassword !== currentPassword;
+    const matches = newPassword.length > 0 && newPassword === confirmPassword;
+    return {
+      minLen,
+      diffFromOld,
+      matches,
+      allRulesValid: minLen && diffFromOld && matches,
+    };
+  }, [currentPassword, newPassword, confirmPassword]);
 
   const allValid =
     currentPassword.length > 0 && rules.allRulesValid && lockSeconds <= 0;
@@ -103,14 +108,16 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
     setSubmitting(true);
     setError('');
 
-    const res = await apiPlatformChangePassword(currentPassword, newPassword);
+    const res = await changePasswordSha256(
+      email,
+      currentPassword,
+      newPassword,
+      confirmPassword
+    );
     setSubmitting(false);
 
-    if (res.ok && res.data?.success) {
-      const msg =
-        lang === 'en'
-          ? t('auth.changePwdSuccess')
-          : res.data.message || t('auth.changePwdSuccess');
+    if (res.ok) {
+      const msg = res.msg || t('auth.changePwdSuccess');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -121,10 +128,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
       return;
     }
 
-    if (res.status === 429 && res.retryAfterSec) {
-      setLockSeconds(res.retryAfterSec);
-    }
-    setError(resolvePlatformAuthError(res.status, res.error, lang, t));
+    setError(res.msg || 'Không thể đổi mật khẩu. Vui lòng thử lại.');
     triggerShake();
   };
 
@@ -156,10 +160,14 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   ];
 
   const ruleItems = [
-    { ok: rules.minLen, label: t('auth.ruleMinLen') },
-    { ok: rules.hasLetter, label: t('auth.ruleHasLetter') },
-    { ok: rules.hasNumber, label: t('auth.ruleHasNumber') },
-    { ok: rules.maxBytes, label: t('auth.ruleMaxBytes') },
+    {
+      ok: rules.minLen,
+      label: lang === 'en' ? 'At least 6 characters' : 'Mật khẩu mới từ 6 ký tự trở lên',
+    },
+    {
+      ok: rules.diffFromOld,
+      label: lang === 'en' ? 'Different from old password' : 'Khác mật khẩu cũ',
+    },
     { ok: rules.matches, label: t('auth.ruleMatches') },
   ];
 

@@ -2964,9 +2964,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </View>
       </Modal>
 
-      {/* Hộp thoại Đổi mật khẩu dùng chung chuẩn nền tảng NextSu Ai HCM-DNI */}
+      {/* Hộp thoại Đổi mật khẩu đơn giản (nhập mật khẩu cũ, mã hóa SHA-256) */}
       <ChangePasswordModal
         visible={showChangePassModal}
+        email={profile.email}
         onClose={() => setShowChangePassModal(false)}
         onSuccess={(msg) => {
           Alert.alert('Thành công', msg);

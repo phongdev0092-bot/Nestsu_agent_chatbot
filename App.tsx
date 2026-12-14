@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  AppState,
   Modal,
   Platform,
   StatusBar as RNStatusBar,
@@ -28,24 +27,20 @@ import { HomeScreen } from './src/components/HomeScreen';
 import { LoginScreen } from './src/components/LoginScreen';
 import { NestsuChatbot } from './src/components/NestsuChatbot';
 import {
-  apiPlatformCheckMe,
-  apiPlatformLogout,
-  apiPlatformRefreshIfNeeded,
-  checkAppVersionGate,
   ForceUpdateInfo,
-  hydrateEmployeeProfileFromPlatformUser,
   purgeLegacyPlaintextAuth,
-  setOnUnauthorizedListener,
 } from './src/services/platformAuthService';
-import { EmployeeProfile } from './src/services/sheetAuthService';
-
-const SESSION_HEARTBEAT_INTERVAL_MS = 10 * 60 * 1000; // 10 phút kiểm tra & gia hạn trượt
+import {
+  EmployeeProfile,
+  logoutSimpleSession,
+  restoreSimpleSession,
+} from './src/services/sheetAuthService';
 
 const AppShell: React.FC = () => {
   const { darkMode, tokens, t } = useAuthTheme();
   const [initializing, setInitializing] = useState<boolean>(true);
-  const [forceUpdateInfo, setForceUpdateInfo] =
-    useState<ForceUpdateInfo | null>(null);
+  const [forceUpdateInfo] = useState<ForceUpdateInfo | null>(null);
+  const [token, setToken] = useState<string>('');
   const [profile, setProfile] = useState<EmployeeProfile | null>(null);
   const [sessionExpiredNotice, setSessionExpiredNotice] =
     useState<boolean>(false);
@@ -68,21 +63,13 @@ const AppShell: React.FC = () => {
       // 1. Dọn dẹp triệt để dữ liệu mật khẩu plaintext từ phiên bản cũ (nếu còn sót)
       await purgeLegacyPlaintextAuth();
 
-      // 2. Kiểm tra phiên bản APK tối thiểu từ GET /api/app/version
-      const gate = await checkAppVersionGate();
-      if (gate && gate.required) {
-        setForceUpdateInfo(gate);
-        setProfile(null);
-        return;
-      }
-      setForceUpdateInfo(null);
-
-      // 3. Khôi phục phiên đăng nhập hợp lệ từ Backend (/api/auth/me)
-      const user = await apiPlatformCheckMe();
-      if (user) {
-        const hydrated = await hydrateEmployeeProfileFromPlatformUser(user);
-        setProfile(hydrated);
+      // 2. Khôi phục phiên đăng nhập SHA-256 đã lưu trên thiết bị/trình duyệt
+      const saved = await restoreSimpleSession();
+      if (saved && saved.profile) {
+        setToken(saved.token || '');
+        setProfile(saved.profile);
       } else {
+        setToken('');
         setProfile(null);
       }
     } finally {
@@ -125,68 +112,20 @@ const AppShell: React.FC = () => {
     };
   }, []);
 
-  // Tự động đăng xuất và thông báo khi Backend trả 401 (hết hạn phiên / thu hồi jti / đổi mật khẩu)
-  useEffect(() => {
-    setOnUnauthorizedListener(() => {
-      setProfile((prev) => {
-        if (prev) {
-          setSessionExpiredNotice(true);
-        }
-        return null;
-      });
-    });
-    return () => {
-      setOnUnauthorizedListener(null);
-    };
-  }, []);
-
-  // Gia hạn trượt Bearer / kiểm tra phiên khi mở lại ứng dụng từ chế độ nền
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', async (nextState) => {
-      if (nextState !== 'active') return;
-
-      const gate = await checkAppVersionGate();
-      if (gate && gate.required) {
-        setForceUpdateInfo(gate);
-        setProfile(null);
-        return;
-      }
-
-      if (profile) {
-        const refreshedUser = await apiPlatformRefreshIfNeeded();
-        if (!refreshedUser) {
-          setProfile(null);
-          setSessionExpiredNotice(true);
-        }
-      }
-    });
-
-    return () => sub.remove();
-  }, [profile]);
-
-  // Chu kỳ gia hạn trượt nhẹ mỗi 10 phút khi đang mở ứng dụng
-  useEffect(() => {
-    if (!profile) return;
-    const timer = setInterval(async () => {
-      const refreshedUser = await apiPlatformRefreshIfNeeded();
-      if (!refreshedUser) {
-        setProfile(null);
-        setSessionExpiredNotice(true);
-      }
-    }, SESSION_HEARTBEAT_INTERVAL_MS);
-
-    return () => clearInterval(timer);
-  }, [profile]);
-
-  const handleLoginSuccess = useCallback((newProfile: EmployeeProfile) => {
-    setSessionExpiredNotice(false);
-    setProfile(newProfile);
-  }, []);
+  const handleLoginSuccess = useCallback(
+    (newProfile: EmployeeProfile, newToken?: string) => {
+      setSessionExpiredNotice(false);
+      setToken(newToken || '');
+      setProfile(newProfile);
+    },
+    []
+  );
 
   const handleLogout = useCallback(async () => {
-    await apiPlatformLogout();
+    await logoutSimpleSession(token);
+    setToken('');
     setProfile(null);
-  }, []);
+  }, [token]);
 
   const isAuthSurface = initializing || Boolean(forceUpdateInfo) || !profile;
   const topBarBg = isAuthSurface
@@ -247,7 +186,7 @@ const AppShell: React.FC = () => {
           ) : profile ? (
             <View style={styles.authenticatedRoot}>
               <HomeScreen
-                token=""
+                token={token}
                 profile={profile}
                 onLogout={handleLogout}
               />

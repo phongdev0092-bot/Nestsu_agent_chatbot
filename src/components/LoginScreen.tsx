@@ -31,46 +31,44 @@ import {
   Sun,
 } from './AppIcon';
 import { useAuthTheme } from '../contexts/AuthThemeContext';
-import { resolvePlatformAuthError } from '../i18n/authStrings';
+import { Alert } from '../utils/alert';
 import {
-  apiPlatformCheckEmail,
-  apiPlatformLogin,
-  apiPlatformRequestOtp,
-  hydrateEmployeeProfileFromPlatformUser,
-  PlatformUser,
-} from '../services/platformAuthService';
-import { EmployeeProfile } from '../services/sheetAuthService';
+  checkEmployeeEmailSimple,
+  createFirstPasswordSha256,
+  EmployeeProfile,
+  loginWithSheetSha256,
+} from '../services/sheetAuthService';
 import { AUTH_METRICS } from '../theme/authTokens';
-import {
-  formatCountdown,
-  isValidCompanyEmail,
-} from '../utils/passwordRules';
-import { SetupPasswordModal } from './SetupPasswordModal';
+import { formatCountdown } from '../utils/passwordRules';
+import { ChangePasswordModal } from './ChangePasswordModal';
 
 export interface LoginScreenProps {
-  onLoginSuccess: (profile: EmployeeProfile) => void;
+  onLoginSuccess: (profile: EmployeeProfile, token?: string) => void;
 }
 
 /**
- * Màn hình Đăng nhập dùng chung giao diện, Design Tokens (Light/Dark), Song ngữ (VI/EN)
- * và luồng xác thực `/api/auth/*` với nền tảng NextSu Ai HCM-DNI (`LoginPage.tsx`).
+ * Màn hình Đăng nhập đơn giản qua danh sách nhân viên Google Sheet + mã hóa SHA-256.
+ * - Chỉ cần Email có trong danh sách nhân viên (cột K) để tiếp tục.
+ * - Chưa có mật khẩu -> Tạo mật khẩu lần đầu (SHA-256, không cần OTP).
+ * - Đổi mật khẩu -> Chỉ cần nhập mật khẩu cũ + mật khẩu mới (SHA-256).
  */
 export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
   const { lang, setLang, darkMode, toggleDarkMode, tokens, t } = useAuthTheme();
   const { width } = useWindowDimensions();
   const isWideDesktop = width >= 1024;
 
-  const [step, setStep] = useState<'email' | 'password'>('email');
+  const [step, setStep] = useState<'email' | 'password' | 'create'>('email');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPwd, setShowPwd] = useState(false);
-  const [remember, setRemember] = useState(false);
+  const [showConfirmPwd, setShowConfirmPwd] = useState(false);
+  const [remember, setRemember] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [requestingOtp, setRequestingOtp] = useState(false);
-  const [setupOpen, setSetupOpen] = useState(false);
+  const [changePwdOpen, setChangePwdOpen] = useState(false);
   const [error, setError] = useState('');
   const [lockSeconds, setLockSeconds] = useState(0);
-  const [focusedField, setFocusedField] = useState<'email' | 'password' | null>(
+  const [focusedField, setFocusedField] = useState<'email' | 'password' | 'confirm' | null>(
     null
   );
 
@@ -95,19 +93,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     return () => clearInterval(timer);
   }, [lockSeconds]);
 
-  const completeAuthenticatedFlow = async (user: PlatformUser) => {
-    // Xóa mật khẩu khỏi bộ nhớ ngay lập tức trước khi chuyển màn hình
+  const finishLogin = (profile: EmployeeProfile, token?: string) => {
     setPassword('');
+    setConfirmPassword('');
     setShowPwd(false);
+    setShowConfirmPwd(false);
     setError('');
     setLockSeconds(0);
-    setLoading(true);
-    try {
-      const hydrated = await hydrateEmployeeProfileFromPlatformUser(user);
-      onLoginSuccess(hydrated);
-    } finally {
-      setLoading(false);
-    }
+    onLoginSuccess(profile, token || '');
   };
 
   const handleCheckEmail = async () => {
@@ -118,8 +111,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
       triggerShake();
       return;
     }
-    if (!isValidCompanyEmail(clean)) {
-      setError(t('auth.invalidCompanyEmail'));
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      setError('Địa chỉ Email không đúng định dạng.');
       triggerShake();
       return;
     }
@@ -128,18 +121,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     setLoading(true);
     setError('');
 
-    const res = await apiPlatformCheckEmail(clean);
+    const res = await checkEmployeeEmailSimple(clean);
     setLoading(false);
 
-    if (res.ok && res.data?.success) {
-      setStep('password');
+    if (res.ok) {
+      setPassword('');
+      setConfirmPassword('');
+      setStep(res.hasPassword ? 'password' : 'create');
       return;
     }
 
-    if (res.status === 429 && res.retryAfterSec) {
-      setLockSeconds(res.retryAfterSec);
-    }
-    setError(resolvePlatformAuthError(res.status, res.error, lang, t));
+    setError(res.msg || 'Email không có trong danh sách nhân viên.');
     triggerShake();
   };
 
@@ -154,47 +146,51 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     setLoading(true);
     setError('');
 
-    const res = await apiPlatformLogin(email, password, remember);
+    const res = await loginWithSheetSha256(email, password);
     setLoading(false);
 
-    if (res.ok && res.data?.success && res.data.user) {
-      await completeAuthenticatedFlow(res.data.user);
+    if (res.ok && res.profile) {
+      finishLogin(res.profile, res.token);
       return;
     }
 
-    if (res.status === 429 && res.retryAfterSec) {
-      setLockSeconds(res.retryAfterSec);
+    if (res.needCreate) {
+      setPassword('');
+      setConfirmPassword('');
+      setStep('create');
+      setError('');
+      return;
     }
-    setError(resolvePlatformAuthError(res.status, res.error, lang, t));
+
+    setError(res.msg || 'Mật khẩu không chính xác. Vui lòng thử lại.');
     triggerShake();
   };
 
-  const sendOtpForEmail = async () => {
-    const res = await apiPlatformRequestOtp(email);
-    return {
-      ok: Boolean(res.ok && res.data?.success),
-      status: res.status,
-      error: res.error,
-      retryAfterSec: res.retryAfterSec,
-    };
-  };
-
-  const handleOpenSetup = async () => {
-    if (requestingOtp || loading || lockSeconds > 0) return;
-    setRequestingOtp(true);
-    setError('');
-    const res = await sendOtpForEmail();
-    setRequestingOtp(false);
-
-    if (res.ok) {
-      setSetupOpen(true);
+  const handleCreatePassword = async () => {
+    if (loading) return;
+    if (password.length < 6) {
+      setError('Mật khẩu phải có tối thiểu 6 ký tự.');
+      triggerShake();
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Mật khẩu xác nhận không khớp.');
+      triggerShake();
       return;
     }
 
-    if (res.status === 429 && res.retryAfterSec) {
-      setLockSeconds(res.retryAfterSec);
+    setLoading(true);
+    setError('');
+
+    const res = await createFirstPasswordSha256(email, password, confirmPassword);
+    setLoading(false);
+
+    if (res.ok && res.profile) {
+      finishLogin(res.profile, res.token);
+      return;
     }
-    setError(resolvePlatformAuthError(res.status, res.error, lang, t));
+
+    setError(res.msg || 'Không thể tạo mật khẩu lúc này. Vui lòng thử lại.');
     triggerShake();
   };
 
@@ -589,6 +585,224 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                     </LinearGradient>
                   </TouchableOpacity>
                 </View>
+              ) : step === 'create' ? (
+                /* ==================== BƯỚC 2B: TẠO MẬT KHẨU LẦN ĐẦU (SHA-256) ==================== */
+                <View>
+                  <View style={styles.passwordHeaderRow}>
+                    <View style={styles.passwordHeaderLeft}>
+                      <Text
+                        style={[styles.stepTitle, { color: tokens.foreground }]}
+                      >
+                        {lang === 'en' ? 'Create Password' : 'Tạo mật khẩu mới'}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.emailBadgeText,
+                          { color: tokens.mutedForeground },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {email}
+                      </Text>
+                    </View>
+
+                    <TouchableOpacity
+                      onPress={() => {
+                        setStep('email');
+                        setPassword('');
+                        setConfirmPassword('');
+                        setShowPwd(false);
+                        setShowConfirmPwd(false);
+                        setError('');
+                      }}
+                      disabled={loading}
+                      style={[
+                        styles.changeEmailBtn,
+                        {
+                          backgroundColor: tokens.inputBg,
+                          borderColor: tokens.border,
+                          opacity: loading ? 0.5 : 1,
+                        },
+                      ]}
+                    >
+                      <ArrowLeft size={14} color={tokens.foreground} />
+                      <Text
+                        style={[
+                          styles.changeEmailBtnText,
+                          { color: tokens.foreground },
+                        ]}
+                      >
+                        {t('auth.changeEmailBtn')}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {Boolean(error) && (
+                    <Animated.View
+                      style={[
+                        styles.errorAlert,
+                        {
+                          backgroundColor: tokens.errorBg,
+                          borderColor: tokens.errorBorder,
+                          transform: [{ translateX: shakeAnim }],
+                        },
+                      ]}
+                    >
+                      <AlertCircle
+                        size={16}
+                        color={tokens.errorText}
+                        style={styles.alertIcon}
+                      />
+                      <View style={styles.flexOne}>
+                        <Text
+                          style={[
+                            styles.errorAlertText,
+                            { color: tokens.errorText },
+                          ]}
+                        >
+                          {error}
+                        </Text>
+                      </View>
+                    </Animated.View>
+                  )}
+
+                  <View style={styles.fieldBlock}>
+                    <Text
+                      style={[styles.fieldLabel, { color: tokens.foreground }]}
+                    >
+                      {lang === 'en' ? 'New password (min 6 chars)' : 'Mật khẩu mới (tối thiểu 6 ký tự)'}
+                    </Text>
+                    <View
+                      style={[
+                        styles.inputContainer,
+                        {
+                          backgroundColor: tokens.inputBg,
+                          borderColor:
+                            focusedField === 'password'
+                              ? tokens.primary
+                              : tokens.inputBorder,
+                        },
+                      ]}
+                    >
+                      <Lock size={16} color={tokens.mutedForeground} />
+                      <TextInput
+                        value={password}
+                        onChangeText={(v) => {
+                          setPassword(v);
+                          if (error) setError('');
+                        }}
+                        onFocus={() => setFocusedField('password')}
+                        onBlur={() => setFocusedField(null)}
+                        secureTextEntry={!showPwd}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        editable={!loading}
+                        placeholder="Nhập mật khẩu mới..."
+                        placeholderTextColor={tokens.mutedForeground}
+                        style={[styles.textInput, { color: tokens.foreground }]}
+                      />
+                      <TouchableOpacity
+                        onPress={() => setShowPwd((s) => !s)}
+                        style={styles.eyeToggle}
+                      >
+                        {showPwd ? (
+                          <EyeOff size={16} color={tokens.mutedForeground} />
+                        ) : (
+                          <Eye size={16} color={tokens.mutedForeground} />
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  <View style={styles.fieldBlock}>
+                    <Text
+                      style={[styles.fieldLabel, { color: tokens.foreground }]}
+                    >
+                      {lang === 'en' ? 'Confirm password' : 'Xác nhận mật khẩu'}
+                    </Text>
+                    <View
+                      style={[
+                        styles.inputContainer,
+                        {
+                          backgroundColor: tokens.inputBg,
+                          borderColor:
+                            focusedField === 'confirm'
+                              ? tokens.primary
+                              : tokens.inputBorder,
+                        },
+                      ]}
+                    >
+                      <Lock size={16} color={tokens.mutedForeground} />
+                      <TextInput
+                        value={confirmPassword}
+                        onChangeText={(v) => {
+                          setConfirmPassword(v);
+                          if (error) setError('');
+                        }}
+                        onFocus={() => setFocusedField('confirm')}
+                        onBlur={() => setFocusedField(null)}
+                        onSubmitEditing={handleCreatePassword}
+                        returnKeyType="done"
+                        secureTextEntry={!showConfirmPwd}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        editable={!loading}
+                        placeholder="Nhập lại mật khẩu..."
+                        placeholderTextColor={tokens.mutedForeground}
+                        style={[styles.textInput, { color: tokens.foreground }]}
+                      />
+                      <TouchableOpacity
+                        onPress={() => setShowConfirmPwd((s) => !s)}
+                        style={styles.eyeToggle}
+                      >
+                        {showConfirmPwd ? (
+                          <EyeOff size={16} color={tokens.mutedForeground} />
+                        ) : (
+                          <Eye size={16} color={tokens.mutedForeground} />
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  <TouchableOpacity
+                    onPress={handleCreatePassword}
+                    disabled={loading}
+                    activeOpacity={0.88}
+                    style={[
+                      styles.primaryButtonWrap,
+                      { opacity: loading ? 0.6 : 1 },
+                    ]}
+                  >
+                    <LinearGradient
+                      colors={[tokens.primary, tokens.primaryGradientEnd]}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 0 }}
+                      style={styles.primaryButtonGradient}
+                    >
+                      {loading ? (
+                        <ActivityIndicator
+                          size="small"
+                          color={tokens.primaryForeground}
+                        />
+                      ) : (
+                        <>
+                          <KeyRound
+                            size={16}
+                            color={tokens.primaryForeground}
+                          />
+                          <Text
+                            style={[
+                              styles.primaryButtonText,
+                              { color: tokens.primaryForeground },
+                            ]}
+                          >
+                            {lang === 'en' ? 'Save & Sign in' : 'Lưu mật khẩu & Đăng nhập'}
+                          </Text>
+                        </>
+                      )}
+                    </LinearGradient>
+                  </TouchableOpacity>
+                </View>
               ) : (
                 /* ==================== BƯỚC 2: NHẬP MẬT KHẨU ==================== */
                 <View>
@@ -618,13 +832,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                         setError('');
                         setLockSeconds(0);
                       }}
-                      disabled={loading || requestingOtp}
+                      disabled={loading}
                       style={[
                         styles.changeEmailBtn,
                         {
                           backgroundColor: tokens.inputBg,
                           borderColor: tokens.border,
-                          opacity: loading || requestingOtp ? 0.5 : 1,
+                          opacity: loading ? 0.5 : 1,
                         },
                       ]}
                     >
@@ -739,7 +953,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                     </View>
                   </View>
 
-                  {/* Ghi nhớ đăng nhập & Tạo mật khẩu lần đầu / Quên mật khẩu */}
+                  {/* Ghi nhớ đăng nhập & Đổi mật khẩu (nhập mật khẩu cũ) */}
                   <View style={styles.optionsRow}>
                     <TouchableOpacity
                       accessibilityRole="switch"
@@ -778,31 +992,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                     </TouchableOpacity>
 
                     <TouchableOpacity
-                      onPress={handleOpenSetup}
-                      disabled={loading || requestingOtp || lockSeconds > 0}
+                      onPress={() => setChangePwdOpen(true)}
+                      disabled={loading || lockSeconds > 0}
                       style={[
                         styles.forgotLinkBtn,
-                        {
-                          opacity:
-                            loading || requestingOtp || lockSeconds > 0
-                              ? 0.5
-                              : 1,
-                        },
+                        { opacity: loading || lockSeconds > 0 ? 0.5 : 1 },
                       ]}
                     >
-                      {requestingOtp && (
-                        <ActivityIndicator
-                          size="small"
-                          color={tokens.primary}
-                        />
-                      )}
                       <Text
                         style={[
                           styles.forgotLinkText,
                           { color: tokens.primary },
                         ]}
                       >
-                        {t('auth.firstTimeOrForgot')}
+                        {lang === 'en' ? 'Change password' : 'Đổi mật khẩu'}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -862,15 +1065,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
         </ScrollView>
       </KeyboardAvoidingView>
 
-      {/* Hộp thoại Thiết lập mật khẩu lần đầu / Quên mật khẩu bằng OTP */}
-      <SetupPasswordModal
-        visible={setupOpen}
-        onClose={() => setSetupOpen(false)}
+      {/* Hộp thoại Đổi mật khẩu đơn giản (nhập mật khẩu cũ + mật khẩu mới, SHA-256) */}
+      <ChangePasswordModal
+        visible={changePwdOpen}
         email={email}
-        remember={remember}
-        onResendOtp={sendOtpForEmail}
-        onSuccess={(user) => {
-          void completeAuthenticatedFlow(user);
+        onClose={() => setChangePwdOpen(false)}
+        onSuccess={(msg) => {
+          setPassword('');
+          Alert.alert('Thành công', msg);
         }}
       />
     </View>
