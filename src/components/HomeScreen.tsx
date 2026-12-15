@@ -61,6 +61,7 @@ import {
   AppNotification,
   fetchAssignedTasks,
   fetchMyNotifications,
+  isActiveAssignedTaskStatus,
   markNotificationRead,
 } from '../services/taskAssignmentService';
 
@@ -155,8 +156,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           fetchMyNotifications({ email: profile.email, token }),
         ]);
         if (tasksRes.ok) {
-          const activeCnt = tasksRes.items.filter(
-            (item) => item.tinhTrang === 'Đã giao' || item.tinhTrang === 'Đã nhận'
+          const activeCnt = tasksRes.items.filter((item) =>
+            isActiveAssignedTaskStatus(item.tinhTrang)
           ).length;
           setAssignedActiveCount(activeCnt);
         }
@@ -2799,6 +2800,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                           styles.notifItemTag,
                           n.loai === 'DA_XU_LY'
                             ? styles.notifTagDone
+                            : n.loai === 'CHUA_XU_LY_XONG'
+                            ? styles.notifTagIncomplete
                             : n.loai === 'DA_NHAN'
                             ? styles.notifTagAccepted
                             : styles.notifTagNew,
@@ -2806,6 +2809,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       >
                         {n.loai === 'DA_XU_LY'
                           ? 'Đã xử lý'
+                          : n.loai === 'CHUA_XU_LY_XONG'
+                          ? 'Chưa xong'
                           : n.loai === 'DA_NHAN'
                           ? 'Đã nhận'
                           : 'Việc mới'}
@@ -3409,6 +3414,10 @@ const styles = StyleSheet.create({
   notifTagAccepted: {
     backgroundColor: '#DBEAFE',
     color: '#1D4ED8',
+  },
+  notifTagIncomplete: {
+    backgroundColor: '#FFE4E6',
+    color: '#BE123C',
   },
   notifTagDone: {
     backgroundColor: '#D1FAE5',

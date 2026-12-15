@@ -146,6 +146,7 @@ const GIAO_VIEC = {
   HEADER_ROW: 1,
   STATUS_ASSIGNED: 'Đã giao',
   STATUS_ACCEPTED: 'Đã nhận',
+  STATUS_INCOMPLETE: 'Chưa xử lý xong',
   STATUS_DONE: 'Đã xử lý',
   STATUS_CANCELLED: 'Đã hủy'
 };
@@ -258,6 +259,7 @@ function handleJsonApi_(req) {
     case 'assignTaskCreate':       res = apiAssignTaskCreate(req.token, req, req.email); break;
     case 'assignTaskList':         res = apiAssignTaskList(req.token, req.scope, req.email); break;
     case 'assignTaskAccept':       res = apiAssignTaskAccept(req.token, req.taskId, req.email); break;
+    case 'assignTaskProgress':     res = apiAssignTaskProgress(req.token, req.taskId, req.resultNote || req.note, req.email); break;
     case 'assignTaskComplete':     res = apiAssignTaskComplete(req.token, req.taskId, req.resultNote, req.email); break;
     case 'assignTaskCancel':       res = apiAssignTaskCancel(req.token, req.taskId, req.email); break;
     case 'assignNotificationList': res = apiAssignNotificationList(req.token, req.email); break;
@@ -2346,6 +2348,18 @@ function fmtNowVn_() {
   return Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'dd/MM/yyyy HH:mm:ss');
 }
 
+function appendTaskProgressNote_(existingNote, statusLabel, newNote, nowStr) {
+  const prev = String(existingNote || '').trim();
+  const clean = String(newNote || '').trim();
+  const shortTime = nowStr && nowStr.length >= 16
+    ? nowStr.slice(0, 5) + ' ' + nowStr.slice(11, 16)
+    : Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'dd/MM HH:mm');
+  const entry = '[' + shortTime + ' - ' + statusLabel + '] ' + clean;
+  if (!prev) return entry;
+  const combined = prev + '\n' + entry;
+  return combined.length > 4000 ? combined.slice(combined.length - 4000) : combined;
+}
+
 function appendNotificationRow_(payload) {
   const sh = getSheetByGidRequired_(THONG_BAO.SHEET_ID, THONG_BAO.GID, 'Thông Báo');
   const meta = ensureSchemaColumns_(sh, THONG_BAO.HEADER_ROW, THONG_BAO_SCHEMA_);
@@ -2574,6 +2588,9 @@ function apiAssignTaskAccept(token, taskId, emailHint) {
     if (obj.tinhTrang === GIAO_VIEC.STATUS_ACCEPTED) {
       return { ok: true, msg: 'Bạn đã nhận việc này trước đó.', task: obj };
     }
+    if (obj.tinhTrang === GIAO_VIEC.STATUS_INCOMPLETE) {
+      return { ok: true, msg: 'Đầu việc này đã được nhận và đang ở trạng thái Chưa xử lý xong.', task: obj };
+    }
 
     const rowNum = GIAO_VIEC.HEADER_ROW + 1 + hitIdx;
     const nowStr = fmtNowVn_();
@@ -2599,6 +2616,90 @@ function apiAssignTaskAccept(token, taskId, emailHint) {
 
     SpreadsheetApp.flush();
     return { ok: true, msg: 'Đã nhận việc ' + obj.maViec + ' và gửi thông báo về người giao.', task: obj };
+  } catch (e) {
+    return serverError_(e);
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+function apiAssignTaskProgress(token, taskId, resultNote, emailHint) {
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    const cleanId = String(taskId || '').trim();
+    const note = String(resultNote || '').trim();
+    if (!cleanId) return { ok: false, msg: 'Thiếu Mã Việc.' };
+    if (!note) return { ok: false, msg: 'Vui lòng nhập lý do / thông tin chưa xử lý xong trước khi gửi.' };
+    if (note.length > 2000) return { ok: false, msg: 'Nội dung cập nhật tối đa 2000 ký tự.' };
+
+    lock.waitLock(20000);
+    locked = true;
+
+    const sh = getSheetByGidRequired_(GIAO_VIEC.SHEET_ID, GIAO_VIEC.GID, 'Giao Việc');
+    const meta = ensureSchemaColumns_(sh, GIAO_VIEC.HEADER_ROW, GIAO_VIEC_SCHEMA_);
+    const c = meta.colMap;
+    const totalRows = sh.getLastRow() - GIAO_VIEC.HEADER_ROW;
+    if (totalRows <= 0) return { ok: false, msg: 'Không tìm thấy đầu việc ' + cleanId };
+
+    const vals = sh.getRange(GIAO_VIEC.HEADER_ROW + 1, 1, totalRows, meta.width).getDisplayValues();
+    const myEmail = s.email;
+    const myInside = String(s.emp.profile.inside || '').trim().toLowerCase();
+
+    let hitIdx = -1;
+    for (let i = 0; i < vals.length; i++) {
+      if (String(vals[i][c.maViec] || '').trim() === cleanId) {
+        hitIdx = i;
+        break;
+      }
+    }
+    if (hitIdx < 0) return { ok: false, msg: 'Không tìm thấy đầu việc ' + cleanId };
+
+    const row = vals[hitIdx];
+    const obj = rowToTaskObj_(row, c);
+    const isAssignee = (obj.nhanSuMail && obj.nhanSuMail === myEmail) ||
+      (myInside && obj.insideAccount && obj.insideAccount.toLowerCase() === myInside);
+    if (!isAssignee && s.role !== 'Admin') {
+      return { ok: false, msg: 'Bạn không phải nhân sự được giao đầu việc này.' };
+    }
+    if (obj.tinhTrang === GIAO_VIEC.STATUS_DONE) {
+      return { ok: false, msg: 'Đầu việc này đã được xử lý xong trước đó.' };
+    }
+    if (obj.tinhTrang === GIAO_VIEC.STATUS_CANCELLED) {
+      return { ok: false, msg: 'Đầu việc này đã bị hủy.' };
+    }
+
+    const rowNum = GIAO_VIEC.HEADER_ROW + 1 + hitIdx;
+    const nowStr = fmtNowVn_();
+    if (!obj.thoiGianNhan) {
+      sh.getRange(rowNum, c.thoiGianNhan + 1).setNumberFormat('@').setValue(nowStr);
+      obj.thoiGianNhan = nowStr;
+    }
+    const updatedNote = appendTaskProgressNote_(obj.ketQuaXuLy, GIAO_VIEC.STATUS_INCOMPLETE, note, nowStr);
+    sh.getRange(rowNum, c.tinhTrang + 1).setNumberFormat('@').setValue(GIAO_VIEC.STATUS_INCOMPLETE);
+    sh.getRange(rowNum, c.ketQuaXuLy + 1).setNumberFormat('@').setValue(updatedNote);
+
+    obj.tinhTrang = GIAO_VIEC.STATUS_INCOMPLETE;
+    obj.ketQuaXuLy = updatedNote;
+
+    const notifyTarget = obj.nguoiGiaoMail || ACCOUNTS.DEFAULT_ADMINS[0];
+    if (notifyTarget) {
+      const actorLabel = (s.emp.profile.name || s.email) + (s.emp.profile.inside ? ' (' + s.emp.profile.inside + ')' : '');
+      appendNotificationRow_({
+        toEmail: notifyTarget,
+        fromEmail: s.email,
+        fromName: s.emp.profile.name || s.email,
+        maViec: obj.maViec,
+        loai: 'CHUA_XU_LY_XONG',
+        tieuDe: actorLabel + ' cập nhật chưa xử lý xong #' + obj.maViec,
+        noiDung: 'Chưa xong: ' + note.slice(0, 220)
+      });
+    }
+
+    SpreadsheetApp.flush();
+    return { ok: true, msg: 'Đã cập nhật Chưa xử lý xong và gửi thông báo về người giao.', task: obj };
   } catch (e) {
     return serverError_(e);
   } finally {
@@ -2657,12 +2758,15 @@ function apiAssignTaskComplete(token, taskId, resultNote, emailHint) {
       sh.getRange(rowNum, c.thoiGianNhan + 1).setNumberFormat('@').setValue(nowStr);
       obj.thoiGianNhan = nowStr;
     }
+    const finalNote = obj.ketQuaXuLy
+      ? appendTaskProgressNote_(obj.ketQuaXuLy, GIAO_VIEC.STATUS_DONE, note, nowStr)
+      : note;
     sh.getRange(rowNum, c.tinhTrang + 1).setNumberFormat('@').setValue(GIAO_VIEC.STATUS_DONE);
-    sh.getRange(rowNum, c.ketQuaXuLy + 1).setNumberFormat('@').setValue(note);
+    sh.getRange(rowNum, c.ketQuaXuLy + 1).setNumberFormat('@').setValue(finalNote);
     sh.getRange(rowNum, c.thoiGianHoanThanh + 1).setNumberFormat('@').setValue(nowStr);
 
     obj.tinhTrang = GIAO_VIEC.STATUS_DONE;
-    obj.ketQuaXuLy = note;
+    obj.ketQuaXuLy = finalNote;
     obj.thoiGianHoanThanh = nowStr;
 
     const notifyTarget = obj.nguoiGiaoMail || ACCOUNTS.DEFAULT_ADMINS[0];

@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
+  AlertCircle,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -28,7 +29,9 @@ import {
   AssignedTask,
   completeAssignedTask,
   fetchAssignedTasks,
+  isActiveAssignedTaskStatus,
   TaskAssignmentScope,
+  updateAssignedTaskProgress,
 } from '../services/taskAssignmentService';
 
 interface TaskAssignmentViewProps {
@@ -37,12 +40,16 @@ interface TaskAssignmentViewProps {
   onTasksChanged?: (pendingCount: number) => void;
 }
 
-const STATUS_FILTERS = ['Tất cả', 'Đã giao', 'Đã nhận', 'Đã xử lý'] as const;
+type TaskUpdateMode = 'incomplete' | 'complete';
+
+const STATUS_FILTERS = ['Tất cả', 'Đã giao', 'Đã nhận', 'Chưa xử lý xong', 'Đã xử lý'] as const;
 
 function getStatusColors(status: string) {
   switch (status) {
     case 'Đã xử lý':
       return { bg: '#ECFDF5', border: '#A7F3D0', text: '#047857', label: 'Đã xử lý' };
+    case 'Chưa xử lý xong':
+      return { bg: '#FFF1F2', border: '#FECDD3', text: '#BE123C', label: 'Chưa xử lý xong' };
     case 'Đã nhận':
       return { bg: '#EFF6FF', border: '#BFDBFE', text: '#1D4ED8', label: 'Đã nhận' };
     case 'Đã hủy':
@@ -59,6 +66,7 @@ export const TaskAssignmentView: React.FC<TaskAssignmentViewProps> = ({
 }) => {
   const { width: winWidth } = useWindowDimensions();
   const isCompact = winWidth < 400;
+  const isNarrowActions = winWidth < 430;
 
   const [scope, setScope] = useState<TaskAssignmentScope>('mine');
   const [statusFilter, setStatusFilter] = useState<string>('Tất cả');
@@ -68,8 +76,9 @@ export const TaskAssignmentView: React.FC<TaskAssignmentViewProps> = ({
   const [warningText, setWarningText] = useState<string>('');
   const [acceptingId, setAcceptingId] = useState<string | null>(null);
 
-  // Modal nhập thông tin / kết quả xử lý khi hoàn thành việc
-  const [completingTask, setCompletingTask] = useState<AssignedTask | null>(null);
+  // Modal cập nhật thông tin (Chưa xử lý xong hoặc Đã xử lý)
+  const [updatingTask, setUpdatingTask] = useState<AssignedTask | null>(null);
+  const [updateMode, setUpdateMode] = useState<TaskUpdateMode>('complete');
   const [resultNote, setResultNote] = useState<string>('');
   const [submittingResult, setSubmittingResult] = useState<boolean>(false);
 
@@ -89,8 +98,8 @@ export const TaskAssignmentView: React.FC<TaskAssignmentViewProps> = ({
           setTasks(res.items);
           setWarningText(res.warning || '');
           if (scope === 'mine' && onTasksChanged) {
-            const activeCnt = res.items.filter(
-              (t) => t.tinhTrang === 'Đã giao' || t.tinhTrang === 'Đã nhận'
+            const activeCnt = res.items.filter((t) =>
+              isActiveAssignedTaskStatus(t.tinhTrang)
             ).length;
             onTasksChanged(activeCnt);
           }
@@ -112,13 +121,15 @@ export const TaskAssignmentView: React.FC<TaskAssignmentViewProps> = ({
   const stats = useMemo(() => {
     let waiting = 0;
     let doing = 0;
+    let incomplete = 0;
     let done = 0;
     for (const t of tasks) {
       if (t.tinhTrang === 'Đã xử lý') done += 1;
+      else if (t.tinhTrang === 'Chưa xử lý xong') incomplete += 1;
       else if (t.tinhTrang === 'Đã nhận') doing += 1;
       else if (t.tinhTrang === 'Đã giao') waiting += 1;
     }
-    return { waiting, doing, done };
+    return { waiting, doing, incomplete, done };
   }, [tasks]);
 
   const filteredTasks = useMemo(() => {
@@ -145,37 +156,58 @@ export const TaskAssignmentView: React.FC<TaskAssignmentViewProps> = ({
     }
   };
 
-  const openCompleteModal = (task: AssignedTask) => {
-    setCompletingTask(task);
-    setResultNote(task.ketQuaXuLy || '');
+  const openUpdateModal = (task: AssignedTask, mode: TaskUpdateMode) => {
+    setUpdatingTask(task);
+    setUpdateMode(mode);
+    setResultNote('');
   };
 
-  const handleSubmitComplete = async () => {
-    if (!completingTask) return;
+  const handleSubmitUpdate = async () => {
+    if (!updatingTask) return;
     const cleanNote = resultNote.trim();
     if (!cleanNote) {
-      Alert.alert('Thiếu thông tin', 'Vui lòng nhập thông tin / kết quả xử lý trước khi gửi.');
+      Alert.alert(
+        'Thiếu thông tin',
+        updateMode === 'incomplete'
+          ? 'Vui lòng nhập lý do / tình hình chưa xử lý xong trước khi gửi.'
+          : 'Vui lòng nhập thông tin / kết quả xử lý trước khi gửi.'
+      );
       return;
     }
     setSubmittingResult(true);
     try {
-      const res = await completeAssignedTask({
-        taskId: completingTask.maViec,
-        email: profile.email,
-        resultNote: cleanNote,
-        token,
-      });
+      const res =
+        updateMode === 'incomplete'
+          ? await updateAssignedTaskProgress({
+              taskId: updatingTask.maViec,
+              email: profile.email,
+              resultNote: cleanNote,
+              token,
+            })
+          : await completeAssignedTask({
+              taskId: updatingTask.maViec,
+              email: profile.email,
+              resultNote: cleanNote,
+              token,
+            });
       if (!res.ok) {
         Alert.alert('Chưa thể cập nhật', res.msg);
         return;
       }
-      setCompletingTask(null);
+      setUpdatingTask(null);
       setResultNote('');
-      Alert.alert('Hoàn thành', res.msg);
+      Alert.alert(
+        updateMode === 'incomplete' ? 'Đã cập nhật tiến độ' : 'Hoàn thành',
+        res.msg
+      );
       await loadTasks(true);
     } finally {
       setSubmittingResult(false);
     }
+  };
+
+  const toggleKpiFilter = (target: string) => {
+    setStatusFilter((prev) => (prev === target ? 'Tất cả' : target));
   };
 
   return (
@@ -188,7 +220,7 @@ export const TaskAssignmentView: React.FC<TaskAssignmentViewProps> = ({
             <Text style={styles.pageTitle}>Giao / Nhận Việc</Text>
           </View>
           <Text style={styles.pageSub}>
-            Nhận việc được giao, cập nhật kết quả và gửi thông báo hoàn thành.
+            Nhận việc được giao, cập nhật tiến độ chưa xong hoặc gửi kết quả hoàn thành.
           </Text>
         </View>
 
@@ -229,26 +261,64 @@ export const TaskAssignmentView: React.FC<TaskAssignmentViewProps> = ({
         </View>
       )}
 
-      {/* 3 thẻ tóm tắt trạng thái */}
+      {/* 4 thẻ tóm tắt trạng thái (bấm để lọc nhanh) */}
       <View style={styles.kpiRow}>
-        <View style={[styles.kpiCard, { backgroundColor: '#FFFBEB', borderColor: '#FDE68A' }]}>
+        <TouchableOpacity
+          activeOpacity={0.78}
+          onPress={() => toggleKpiFilter('Đã giao')}
+          style={[
+            styles.kpiCard,
+            { backgroundColor: '#FFFBEB', borderColor: '#FDE68A' },
+            statusFilter === 'Đã giao' && { borderColor: '#B45309', borderWidth: 1.8 },
+          ]}
+        >
           <Text style={[styles.kpiNum, { color: '#B45309' }]}>{stats.waiting}</Text>
           <Text style={[styles.kpiLabel, { color: '#92400E' }]} numberOfLines={1}>
             Chờ nhận
           </Text>
-        </View>
-        <View style={[styles.kpiCard, { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' }]}>
+        </TouchableOpacity>
+        <TouchableOpacity
+          activeOpacity={0.78}
+          onPress={() => toggleKpiFilter('Đã nhận')}
+          style={[
+            styles.kpiCard,
+            { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' },
+            statusFilter === 'Đã nhận' && { borderColor: '#1D4ED8', borderWidth: 1.8 },
+          ]}
+        >
           <Text style={[styles.kpiNum, { color: '#1D4ED8' }]}>{stats.doing}</Text>
           <Text style={[styles.kpiLabel, { color: '#1E40AF' }]} numberOfLines={1}>
             Đang xử lý
           </Text>
-        </View>
-        <View style={[styles.kpiCard, { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}>
+        </TouchableOpacity>
+        <TouchableOpacity
+          activeOpacity={0.78}
+          onPress={() => toggleKpiFilter('Chưa xử lý xong')}
+          style={[
+            styles.kpiCard,
+            { backgroundColor: '#FFF1F2', borderColor: '#FECDD3' },
+            statusFilter === 'Chưa xử lý xong' && { borderColor: '#BE123C', borderWidth: 1.8 },
+          ]}
+        >
+          <Text style={[styles.kpiNum, { color: '#BE123C' }]}>{stats.incomplete}</Text>
+          <Text style={[styles.kpiLabel, { color: '#9F1239' }]} numberOfLines={1}>
+            Chưa xong
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          activeOpacity={0.78}
+          onPress={() => toggleKpiFilter('Đã xử lý')}
+          style={[
+            styles.kpiCard,
+            { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+            statusFilter === 'Đã xử lý' && { borderColor: '#047857', borderWidth: 1.8 },
+          ]}
+        >
           <Text style={[styles.kpiNum, { color: '#047857' }]}>{stats.done}</Text>
           <Text style={[styles.kpiLabel, { color: '#065F46' }]} numberOfLines={1}>
             Đã xử lý
           </Text>
-        </View>
+        </TouchableOpacity>
       </View>
 
       {/* Bộ lọc trạng thái */}
@@ -361,12 +431,35 @@ export const TaskAssignmentView: React.FC<TaskAssignmentViewProps> = ({
                   </Text>
                 )}
 
-                {/* Kết quả xử lý nếu đã hoàn thành */}
+                {/* Thông tin cập nhật / kết quả xử lý */}
                 {Boolean(task.ketQuaXuLy) && (
-                  <View style={styles.resultBox}>
-                    <Text style={styles.resultTitle}>KẾT QUẢ XỬ LÝ</Text>
-                    <Text style={styles.resultText}>{task.ketQuaXuLy}</Text>
-                    {Boolean(task.thoiGianHoanThanh) && (
+                  <View
+                    style={[
+                      styles.resultBox,
+                      task.tinhTrang !== 'Đã xử lý' && styles.resultBoxIncomplete,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.resultTitle,
+                        task.tinhTrang !== 'Đã xử lý' && styles.resultTitleIncomplete,
+                      ]}
+                    >
+                      {task.tinhTrang === 'Đã xử lý'
+                        ? task.ketQuaXuLy.includes('\n')
+                          ? 'KẾT QUẢ & LỊCH SỬ XỬ LÝ'
+                          : 'KẾT QUẢ XỬ LÝ'
+                        : 'THÔNG TIN CẬP NHẬT (CHƯA XỬ LÝ XONG)'}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.resultText,
+                        task.tinhTrang !== 'Đã xử lý' && styles.resultTextIncomplete,
+                      ]}
+                    >
+                      {task.ketQuaXuLy}
+                    </Text>
+                    {task.tinhTrang === 'Đã xử lý' && Boolean(task.thoiGianHoanThanh) && (
                       <Text style={styles.resultTime}>
                         Hoàn thành lúc: {task.thoiGianHoanThanh}
                       </Text>
@@ -400,97 +493,215 @@ export const TaskAssignmentView: React.FC<TaskAssignmentViewProps> = ({
                   </TouchableOpacity>
                 )}
 
-                {canAct && task.tinhTrang === 'Đã nhận' && (
-                  <TouchableOpacity
-                    activeOpacity={0.85}
-                    onPress={() => openCompleteModal(task)}
-                    style={styles.actionBtnWrap}
-                  >
-                    <LinearGradient
-                      colors={['#059669', '#047857']}
-                      start={{ x: 0, y: 0 }}
-                      end={{ x: 1, y: 0 }}
-                      style={styles.actionBtnGradient}
+                {canAct &&
+                  (task.tinhTrang === 'Đã nhận' || task.tinhTrang === 'Chưa xử lý xong') && (
+                    <View
+                      style={[
+                        styles.dualActionRow,
+                        isNarrowActions && styles.dualActionCol,
+                      ]}
                     >
-                      <Send size={16} color="#FFFFFF" strokeWidth={2.4} />
-                      <Text style={styles.actionBtnText}>
-                        Cập nhật kết quả & Hoàn thành
-                      </Text>
-                    </LinearGradient>
-                  </TouchableOpacity>
-                )}
+                      <TouchableOpacity
+                        activeOpacity={0.82}
+                        onPress={() => openUpdateModal(task, 'incomplete')}
+                        style={[
+                          styles.incompleteBtn,
+                          !isNarrowActions && styles.dualActionItem,
+                        ]}
+                      >
+                        <AlertCircle size={16} color="#BE123C" strokeWidth={2.4} />
+                        <Text style={styles.incompleteBtnText}>
+                          {task.tinhTrang === 'Chưa xử lý xong'
+                            ? 'Cập nhật thêm (Chưa xong)'
+                            : 'Cập nhật chưa xong'}
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        activeOpacity={0.85}
+                        onPress={() => openUpdateModal(task, 'complete')}
+                        style={[
+                          styles.completeBtnWrap,
+                          !isNarrowActions && styles.dualActionItem,
+                        ]}
+                      >
+                        <LinearGradient
+                          colors={['#059669', '#047857']}
+                          start={{ x: 0, y: 0 }}
+                          end={{ x: 1, y: 0 }}
+                          style={styles.actionBtnGradient}
+                        >
+                          <Send size={15} color="#FFFFFF" strokeWidth={2.4} />
+                          <Text style={styles.actionBtnText}>Hoàn thành (Đã xử lý)</Text>
+                        </LinearGradient>
+                      </TouchableOpacity>
+                    </View>
+                  )}
               </View>
             );
           })}
         </View>
       )}
 
-      {/* Modal cập nhật kết quả xử lý -> chuyển trạng thái Đã xử lý */}
+      {/* Modal cập nhật thông tin: Chưa xử lý xong hoặc Đã xử lý */}
       <Modal
-        visible={Boolean(completingTask)}
+        visible={Boolean(updatingTask)}
         transparent
         animationType="fade"
-        onRequestClose={() => !submittingResult && setCompletingTask(null)}
+        onRequestClose={() => !submittingResult && setUpdatingTask(null)}
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.modalTitle}>Cập nhật kết quả xử lý</Text>
-                <Text style={styles.modalSub} numberOfLines={1}>
-                  Đầu việc {completingTask?.maViec} → Chuyển trạng thái Đã xử lý
+                <Text style={styles.modalTitle}>
+                  {updateMode === 'incomplete'
+                    ? 'Cập nhật chưa xử lý xong'
+                    : 'Cập nhật kết quả xử lý'}
+                </Text>
+                <Text
+                  style={[
+                    styles.modalSub,
+                    updateMode === 'incomplete' && { color: '#BE123C' },
+                  ]}
+                  numberOfLines={1}
+                >
+                  Đầu việc {updatingTask?.maViec} →{' '}
+                  {updateMode === 'incomplete'
+                    ? 'Chưa xử lý xong (giữ mở)'
+                    : 'Chuyển trạng thái Đã xử lý'}
                 </Text>
               </View>
               <TouchableOpacity
-                onPress={() => !submittingResult && setCompletingTask(null)}
+                onPress={() => !submittingResult && setUpdatingTask(null)}
                 style={styles.modalCloseBtn}
               >
                 <X size={20} color="#475569" />
               </TouchableOpacity>
             </View>
 
-            {Boolean(completingTask?.noiDungGiao) && (
-              <View style={styles.modalTaskPreview}>
-                <Text style={styles.modalTaskPreviewLabel}>Yêu cầu đã giao:</Text>
-                <Text style={styles.modalTaskPreviewText} numberOfLines={3}>
-                  {completingTask?.noiDungGiao}
-                </Text>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              {/* Chuyển đổi nhanh trạng thái gửi */}
+              <View style={styles.modeSwitchRow}>
+                <TouchableOpacity
+                  activeOpacity={0.8}
+                  disabled={submittingResult}
+                  onPress={() => setUpdateMode('incomplete')}
+                  style={[
+                    styles.modeSwitchBtn,
+                    updateMode === 'incomplete' && styles.modeSwitchBtnIncomplete,
+                  ]}
+                >
+                  <AlertCircle
+                    size={14}
+                    color={updateMode === 'incomplete' ? '#BE123C' : '#64748B'}
+                    strokeWidth={2.4}
+                  />
+                  <Text
+                    style={[
+                      styles.modeSwitchText,
+                      updateMode === 'incomplete' && styles.modeSwitchTextIncomplete,
+                    ]}
+                  >
+                    Chưa xử lý xong
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  activeOpacity={0.8}
+                  disabled={submittingResult}
+                  onPress={() => setUpdateMode('complete')}
+                  style={[
+                    styles.modeSwitchBtn,
+                    updateMode === 'complete' && styles.modeSwitchBtnComplete,
+                  ]}
+                >
+                  <CheckCircle2
+                    size={14}
+                    color={updateMode === 'complete' ? '#047857' : '#64748B'}
+                    strokeWidth={2.4}
+                  />
+                  <Text
+                    style={[
+                      styles.modeSwitchText,
+                      updateMode === 'complete' && styles.modeSwitchTextComplete,
+                    ]}
+                  >
+                    Đã xử lý xong
+                  </Text>
+                </TouchableOpacity>
               </View>
-            )}
 
-            <Text style={styles.inputLabel}>THÔNG TIN / KẾT QUẢ XỬ LÝ *</Text>
-            <TextInput
-              style={styles.resultInput}
-              multiline
-              numberOfLines={4}
-              textAlignVertical="top"
-              placeholder="Nhập chi tiết kết quả đã xử lý (VD: Đã xử lý xong, kiểm tra tín hiệu ổn định...)"
-              placeholderTextColor="#94A3B8"
-              value={resultNote}
-              onChangeText={setResultNote}
-              maxLength={2000}
-            />
+              {Boolean(updatingTask?.noiDungGiao) && (
+                <View style={styles.modalTaskPreview}>
+                  <Text style={styles.modalTaskPreviewLabel}>Yêu cầu đã giao:</Text>
+                  <Text style={styles.modalTaskPreviewText} numberOfLines={3}>
+                    {updatingTask?.noiDungGiao}
+                  </Text>
+                </View>
+              )}
 
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                style={styles.modalCancelBtn}
-                disabled={submittingResult}
-                onPress={() => setCompletingTask(null)}
-              >
-                <Text style={styles.modalCancelText}>Hủy</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalSubmitBtn, submittingResult && { opacity: 0.7 }]}
-                disabled={submittingResult}
-                onPress={() => void handleSubmitComplete()}
-              >
-                {submittingResult ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.modalSubmitText}>Gửi Đã xử lý</Text>
-                )}
-              </TouchableOpacity>
-            </View>
+              {Boolean(updatingTask?.ketQuaXuLy) && (
+                <View style={styles.modalHistoryBox}>
+                  <Text style={styles.modalHistoryLabel}>Lịch sử cập nhật trước đó:</Text>
+                  <ScrollView style={styles.modalHistoryScroll} nestedScrollEnabled>
+                    <Text style={styles.modalHistoryText}>{updatingTask?.ketQuaXuLy}</Text>
+                  </ScrollView>
+                </View>
+              )}
+
+              <Text style={styles.inputLabel}>
+                {updateMode === 'incomplete'
+                  ? 'LÝ DO / TÌNH HÌNH CHƯA XỬ LÝ XONG *'
+                  : 'THÔNG TIN / KẾT QUẢ XỬ LÝ *'}
+              </Text>
+              <TextInput
+                style={styles.resultInput}
+                multiline
+                numberOfLines={4}
+                textAlignVertical="top"
+                placeholder={
+                  updateMode === 'incomplete'
+                    ? 'Nhập lý do chưa xử lý xong hoặc tiến độ hiện tại (VD: Gọi KHG 2 lần chưa nghe máy, hẹn 15h gọi lại...)'
+                    : 'Nhập chi tiết kết quả đã xử lý (VD: Đã xử lý xong, kiểm tra tín hiệu ổn định...)'
+                }
+                placeholderTextColor="#94A3B8"
+                value={resultNote}
+                onChangeText={setResultNote}
+                maxLength={2000}
+              />
+
+              <View style={styles.modalActions}>
+                <TouchableOpacity
+                  style={styles.modalCancelBtn}
+                  disabled={submittingResult}
+                  onPress={() => setUpdatingTask(null)}
+                >
+                  <Text style={styles.modalCancelText}>Hủy</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.modalSubmitBtn,
+                    updateMode === 'incomplete' && styles.modalSubmitBtnIncomplete,
+                    submittingResult && { opacity: 0.7 },
+                  ]}
+                  disabled={submittingResult}
+                  onPress={() => void handleSubmitUpdate()}
+                >
+                  {submittingResult ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.modalSubmitText}>
+                      {updateMode === 'incomplete'
+                        ? 'Gửi Chưa xử lý xong'
+                        : 'Gửi Đã xử lý'}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -576,23 +787,24 @@ const styles = StyleSheet.create({
   },
   kpiRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 6,
     marginBottom: 12,
   },
   kpiCard: {
     flex: 1,
+    minWidth: 0,
     borderWidth: 1,
     borderRadius: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 8,
+    paddingVertical: 9,
+    paddingHorizontal: 4,
     alignItems: 'center',
   },
   kpiNum: {
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: '900',
   },
   kpiLabel: {
-    fontSize: 11,
+    fontSize: 10.5,
     fontWeight: '700',
     marginTop: 2,
   },
@@ -774,6 +986,10 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     padding: 10,
   },
+  resultBoxIncomplete: {
+    backgroundColor: '#FFF1F2',
+    borderColor: '#FECDD3',
+  },
   resultTitle: {
     fontSize: 10.5,
     fontWeight: '800',
@@ -781,11 +997,17 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
     marginBottom: 3,
   },
+  resultTitleIncomplete: {
+    color: '#BE123C',
+  },
   resultText: {
     fontSize: 13,
     color: '#065F46',
     lineHeight: 19,
     fontWeight: '600',
+  },
+  resultTextIncomplete: {
+    color: '#881337',
   },
   resultTime: {
     fontSize: 11,
@@ -794,6 +1016,38 @@ const styles = StyleSheet.create({
   },
   actionBtnWrap: {
     marginTop: 12,
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  dualActionRow: {
+    marginTop: 12,
+    flexDirection: 'row',
+    gap: 8,
+  },
+  dualActionCol: {
+    flexDirection: 'column',
+  },
+  dualActionItem: {
+    flex: 1,
+  },
+  incompleteBtn: {
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#FDA4AF',
+    backgroundColor: '#FFF1F2',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+  },
+  incompleteBtnText: {
+    color: '#BE123C',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  completeBtnWrap: {
     borderRadius: 12,
     overflow: 'hidden',
   },
@@ -820,10 +1074,11 @@ const styles = StyleSheet.create({
   modalCard: {
     width: '100%',
     maxWidth: 440,
+    maxHeight: '88%',
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
     padding: 18,
-    ...(Platform.OS === 'web' ? ({ maxHeight: '90vh', overflowY: 'auto' } as any) : null),
+    ...(Platform.OS === 'web' ? ({ maxHeight: '90vh' } as any) : null),
   },
   modalHeader: {
     flexDirection: 'row',
@@ -870,6 +1125,66 @@ const styles = StyleSheet.create({
     color: '#334155',
     lineHeight: 18,
   },
+  modeSwitchRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 12,
+  },
+  modeSwitchBtn: {
+    flex: 1,
+    height: 38,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+  },
+  modeSwitchBtnIncomplete: {
+    borderColor: '#FB7185',
+    backgroundColor: '#FFF1F2',
+  },
+  modeSwitchBtnComplete: {
+    borderColor: '#10B981',
+    backgroundColor: '#ECFDF5',
+  },
+  modeSwitchText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#64748B',
+  },
+  modeSwitchTextIncomplete: {
+    color: '#BE123C',
+  },
+  modeSwitchTextComplete: {
+    color: '#047857',
+  },
+  modalHistoryBox: {
+    backgroundColor: '#FFF1F2',
+    borderWidth: 1,
+    borderColor: '#FECDD3',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+  },
+  modalHistoryLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#BE123C',
+    marginBottom: 4,
+  },
+  modalHistoryScroll: {
+    maxHeight: 110,
+  },
+  modalHistoryText: {
+    fontSize: 12,
+    color: '#881337',
+    lineHeight: 18,
+    fontWeight: '500',
+  },
   inputLabel: {
     fontSize: 11.5,
     fontWeight: '800',
@@ -914,6 +1229,9 @@ const styles = StyleSheet.create({
     backgroundColor: '#059669',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  modalSubmitBtnIncomplete: {
+    backgroundColor: '#E11D48',
   },
   modalSubmitText: {
     fontSize: 14,

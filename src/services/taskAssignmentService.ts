@@ -1,7 +1,13 @@
 import { CONFIG } from '../config';
 import { callAppsScriptJsonApi } from './sheetAuthService';
 
-export type AssignedTaskStatus = 'Đã giao' | 'Đã nhận' | 'Đã xử lý' | 'Đã hủy' | string;
+export type AssignedTaskStatus =
+  | 'Đã giao'
+  | 'Đã nhận'
+  | 'Chưa xử lý xong'
+  | 'Đã xử lý'
+  | 'Đã hủy'
+  | string;
 
 export interface AssignedTask {
   maViec: string;
@@ -26,7 +32,7 @@ export interface AppNotification {
   nguoiGuiMail: string;
   nguoiGuiTen: string;
   maViec: string;
-  loai: 'GIAO_MOI' | 'DA_NHAN' | 'DA_XU_LY' | string;
+  loai: 'GIAO_MOI' | 'DA_NHAN' | 'CHUA_XU_LY_XONG' | 'DA_XU_LY' | string;
   tieuDe: string;
   noiDung: string;
   daDoc: boolean;
@@ -309,6 +315,41 @@ export async function acceptAssignedTask(params: {
   return {
     ok: false,
     msg: formatGasMessage(res?.msg, 'Không thể nhận việc. Vui lòng thử lại.'),
+  };
+}
+
+export function isActiveAssignedTaskStatus(status: string): boolean {
+  return status === 'Đã giao' || status === 'Đã nhận' || status === 'Chưa xử lý xong';
+}
+
+export async function updateAssignedTaskProgress(params: {
+  taskId: string;
+  email: string;
+  resultNote: string;
+  token?: string;
+}): Promise<{ ok: boolean; msg: string; task?: AssignedTask }> {
+  const res = await callAppsScriptJsonApi<{
+    ok?: boolean;
+    msg?: string;
+    task?: AssignedTask;
+  }>({
+    action: 'assignTaskProgress',
+    token: params.token || '',
+    email: normEmail(params.email),
+    taskId: params.taskId,
+    resultNote: params.resultNote.trim(),
+  });
+
+  if (res?.ok) {
+    return {
+      ok: true,
+      msg: res.msg || 'Đã cập nhật Chưa xử lý xong và gửi thông báo về người giao.',
+      task: res.task,
+    };
+  }
+  return {
+    ok: false,
+    msg: formatGasMessage(res?.msg, 'Không thể cập nhật thông tin chưa xử lý xong.'),
   };
 }
 
