@@ -9,7 +9,7 @@
     "web": "expo start --web",
     "build": "expo export -p web",
     "build:web": "expo export -p web",
-    "test": "node scripts/test_mobile_auth.js",
+    "test": "node scripts/test_mobile_auth.js && node scripts/test_nestsu_kpi.js && node scripts/test_nestsu_billing.js && node scripts/test_nestsu_au.js",
     "check:secrets": "node scripts/check_secrets.js"
   },
   "dependencies": {

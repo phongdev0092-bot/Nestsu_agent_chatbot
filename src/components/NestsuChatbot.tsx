@@ -33,12 +33,16 @@ import {
 } from './AppIcon';
 import {
   createInitialNestsuMessages,
+  executeNestsuMenuAction,
   fetchNestsuHealth,
   formatChatTime,
+  getNestsuActionPendingLabel,
   getNestsuPendingLabel,
+  isNestsuAsyncAction,
   NestsuHealthStatus,
   NestsuMenuAction,
   NestsuMessage,
+  NestsuPendingIntent,
   requestNestsuReply,
   resolveNestsuMenuAction,
 } from '../services/nestsuChatService';
@@ -184,8 +188,9 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
   );
   const [inputText, setInputText] = useState<string>('');
   const [inputPlaceholder, setInputPlaceholder] = useState<string>(
-    'Nhập Số HĐ (SG...) hoặc MAC modem...'
+    'Nhập Số HĐ, MAC modem hoặc hỏi KPIs...'
   );
+  const [pendingIntent, setPendingIntent] = useState<NestsuPendingIntent>(null);
   const [isTyping, setIsTyping] = useState<boolean>(false);
   const [pendingLabel, setPendingLabel] = useState<string>('NestSu đang xử lý...');
   const [workerHealth, setWorkerHealth] = useState<(NestsuHealthStatus & { checked: boolean })>({
@@ -196,6 +201,7 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
 
   const scrollRef = useRef<ScrollView | null>(null);
   const inputRef = useRef<TextInput | null>(null);
+  const requestSeqRef = useRef<number>(0);
   const panelAnim = useRef(new Animated.Value(0)).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
@@ -262,34 +268,24 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
   };
 
   const handleResetConversation = () => {
+    requestSeqRef.current += 1;
     setIsTyping(false);
-    setInputPlaceholder('Nhập Số HĐ (SG...) hoặc MAC modem...');
+    setPendingIntent(null);
+    setInputPlaceholder('Nhập Số HĐ, MAC modem hoặc hỏi KPIs...');
     setMessages(createInitialNestsuMessages(profile));
   };
 
-  const handleMenuActionPress = (action: NestsuMenuAction) => {
-    if (isTyping) return;
-    const userMsg: NestsuMessage = {
-      id: `user-act-${Date.now()}`,
-      sender: 'user',
-      text: `${action.icon} ${action.label}`,
-      timestamp: formatChatTime(),
-    };
-    const reply = resolveNestsuMenuAction(action.actionKey, profile);
-    const botMsg: NestsuMessage = {
-      id: `bot-act-${Date.now() + 1}`,
-      sender: 'bot',
-      text: reply.text,
-      tag: reply.tag,
-      isError: reply.isError,
-      actions: reply.actions,
-      actionLayout: reply.actionLayout,
-      timestamp: formatChatTime(),
-    };
+  const applyReplySideEffects = (reply: {
+    suggestedPlaceholder?: string;
+    focusInput?: boolean;
+    pendingIntent?: NestsuPendingIntent;
+  }) => {
+    if ('pendingIntent' in reply) {
+      setPendingIntent(reply.pendingIntent ?? null);
+    }
     if (reply.suggestedPlaceholder) {
       setInputPlaceholder(reply.suggestedPlaceholder);
     }
-    setMessages((prev) => [...prev, userMsg, botMsg]);
     if (reply.focusInput) {
       setTimeout(() => {
         inputRef.current?.focus();
@@ -297,8 +293,86 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
     }
   };
 
+  const handleMenuActionPress = async (action: NestsuMenuAction) => {
+    if (isTyping) return;
+    const userMsg: NestsuMessage = {
+      id: `user-act-${Date.now()}`,
+      sender: 'user',
+      text: `${action.icon} ${action.label}`,
+      timestamp: formatChatTime(),
+    };
+
+    if (isNestsuAsyncAction(action.actionKey)) {
+      const seq = ++requestSeqRef.current;
+      setPendingIntent(null);
+      setMessages((prev) => [...prev, userMsg]);
+      setPendingLabel(getNestsuActionPendingLabel(action.actionKey));
+      setIsTyping(true);
+      try {
+        const reply = await executeNestsuMenuAction(action.actionKey, profile, (label) => {
+          if (requestSeqRef.current === seq) setPendingLabel(label);
+        });
+        if (requestSeqRef.current !== seq) return;
+        const botMsg: NestsuMessage = {
+          id: `bot-act-${Date.now() + 1}`,
+          sender: 'bot',
+          text: reply.text,
+          tag: reply.tag,
+          card: reply.card,
+          followUpText: reply.followUpText,
+          isError: reply.isError,
+          actions: reply.actions,
+          actionLayout: reply.actionLayout,
+          timestamp: formatChatTime(),
+        };
+        applyReplySideEffects(reply);
+        setMessages((prev) => [...prev, botMsg]);
+      } catch {
+        if (requestSeqRef.current !== seq) return;
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `bot-act-err-${Date.now()}`,
+            sender: 'bot',
+            tag: 'NestSu tạm bận',
+            isError: true,
+            text: action.actionKey.startsWith('bill:run:')
+              ? 'NestSu tạm thời chưa tra được cước lúc này. Bạn vui lòng thử lại sau ít phút nhé!'
+              : action.actionKey.startsWith('au:run:')
+              ? 'NestSu tạm thời chưa lấy được dữ liệu quản lý AU lúc này. Bạn vui lòng thử lại sau ít phút nhé!'
+              : 'NestSu tạm thời chưa phản hồi được yêu cầu này. Bạn vui lòng thử lại sau ít phút nhé!',
+            timestamp: formatChatTime(),
+          },
+        ]);
+      } finally {
+        if (requestSeqRef.current === seq) setIsTyping(false);
+      }
+      return;
+    }
+
+    const reply = resolveNestsuMenuAction(action.actionKey, profile);
+    const botMsg: NestsuMessage = {
+      id: `bot-act-${Date.now() + 1}`,
+      sender: 'bot',
+      text: reply.text,
+      tag: reply.tag,
+      card: reply.card,
+      followUpText: reply.followUpText,
+      isError: reply.isError,
+      actions: reply.actions,
+      actionLayout: reply.actionLayout,
+      timestamp: formatChatTime(),
+    };
+    if (!('pendingIntent' in reply)) {
+      setPendingIntent(null);
+    }
+    applyReplySideEffects(reply);
+    setMessages((prev) => [...prev, userMsg, botMsg]);
+  };
+
   const handleShowMainMenu = () => {
     if (isTyping) return;
+    setPendingIntent(null);
     const reply = resolveNestsuMenuAction('menu:home', profile);
     const botMsg: NestsuMessage = {
       id: `bot-menu-${Date.now()}`,
@@ -309,7 +383,7 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
       actionLayout: reply.actionLayout,
       timestamp: formatChatTime(),
     };
-    setInputPlaceholder('Nhập Số HĐ (SG...) hoặc MAC modem...');
+    setInputPlaceholder('Nhập Số HĐ, MAC modem hoặc hỏi KPIs...');
     setMessages((prev) => [...prev, botMsg]);
   };
 
@@ -328,33 +402,38 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
       timestamp: formatChatTime(),
     };
 
+    const seq = ++requestSeqRef.current;
     const updatedHistory = [...messages, userMsg];
     setMessages(updatedHistory);
-    setPendingLabel(getNestsuPendingLabel(content));
+    setPendingLabel(getNestsuPendingLabel(content, pendingIntent));
     setIsTyping(true);
 
     try {
       const reply = await requestNestsuReply(content, {
         profile,
         history: updatedHistory,
-        onProgress: (label) => setPendingLabel(label),
+        pendingIntent,
+        onProgress: (label) => {
+          if (requestSeqRef.current === seq) setPendingLabel(label);
+        },
       });
+      if (requestSeqRef.current !== seq) return;
       const botMsg: NestsuMessage = {
         id: `bot-${Date.now()}`,
         sender: 'bot',
         text: reply.text,
         tag: reply.tag,
         card: reply.card,
+        followUpText: reply.followUpText,
         isError: reply.isError,
         actions: reply.actions,
         actionLayout: reply.actionLayout,
         timestamp: formatChatTime(),
       };
-      if (reply.suggestedPlaceholder) {
-        setInputPlaceholder(reply.suggestedPlaceholder);
-      }
+      applyReplySideEffects(reply);
       setMessages((prev) => [...prev, botMsg]);
     } catch {
+      if (requestSeqRef.current !== seq) return;
       setMessages((prev) => [
         ...prev,
         {
@@ -365,7 +444,7 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
         },
       ]);
     } finally {
-      setIsTyping(false);
+      if (requestSeqRef.current === seq) setIsTyping(false);
     }
   };
 
@@ -509,7 +588,7 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
                     </Text>
                   </View>
                   <Text style={styles.introHeroDesc}>
-                    Chạm chọn chủ đề bên dưới hoặc gửi trực tiếp Số HĐ / MAC modem để NestSu hỗ trợ ngay.
+                    Chạm chọn chủ đề bên dưới hoặc gửi trực tiếp Số HĐ, MAC modem hay hỏi KPIs để NestSu hỗ trợ ngay.
                   </Text>
                 </LinearGradient>
               </View>
@@ -534,7 +613,7 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
                       style={[
                         styles.msgColumn,
                         isUser ? styles.msgColumnUser : styles.msgColumnBot,
-                        !isUser && msg.actions && msg.actions.length > 0 && styles.msgColumnWide,
+                        !isUser && (msg.card || (msg.actions && msg.actions.length > 0)) && styles.msgColumnWide,
                       ]}
                     >
                       {!isUser && msg.tag && (
@@ -565,30 +644,38 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
                               <Text style={styles.resultSubtitle}>{msg.card.subtitle}</Text>
                             )}
                           </View>
-                          {msg.card.sections.map((section, sIdx) => (
-                            <View
-                              key={`sec-${sIdx}`}
-                              style={[styles.resultSection, sIdx > 0 && styles.resultSectionDivider]}
-                            >
-                              {msg.card!.sections.length > 1 && (
-                                <Text style={styles.resultSectionIndex}>#{sIdx + 1}</Text>
-                              )}
-                              {section.map((field) => (
-                                <View key={field.label} style={styles.resultRow}>
-                                  <Text style={styles.resultLabel}>{field.label}</Text>
-                                  <Text
-                                    selectable
-                                    style={[
-                                      styles.resultValue,
-                                      field.highlight && styles.resultValueStrong,
-                                    ]}
-                                  >
-                                    {field.value}
-                                  </Text>
-                                </View>
-                              ))}
-                            </View>
-                          ))}
+                          {msg.card.sections.map((section, sIdx) => {
+                            const sectionTitle = msg.card!.sectionTitles?.[sIdx];
+                            return (
+                              <View
+                                key={`sec-${sIdx}`}
+                                style={[styles.resultSection, sIdx > 0 && styles.resultSectionDivider]}
+                              >
+                                {sectionTitle ? (
+                                  <Text style={styles.resultSectionIndex}>{sectionTitle}</Text>
+                                ) : msg.card!.sections.length > 1 ? (
+                                  <Text style={styles.resultSectionIndex}>#{sIdx + 1}</Text>
+                                ) : null}
+                                {section.map((field, fIdx) => (
+                                  <View key={`${sIdx}-${fIdx}-${field.label}`} style={styles.resultRow}>
+                                    <Text style={styles.resultLabel}>{field.label}</Text>
+                                    <Text
+                                      selectable
+                                      style={[
+                                        styles.resultValue,
+                                        field.highlight && styles.resultValueStrong,
+                                        field.tone === 'pass' && styles.resultValuePass,
+                                        field.tone === 'fail' && styles.resultValueFail,
+                                        field.tone === 'muted' && styles.resultValueMuted,
+                                      ]}
+                                    >
+                                      {field.value}
+                                    </Text>
+                                  </View>
+                                ))}
+                              </View>
+                            );
+                          })}
                         </View>
                       ) : (
                         <View
@@ -600,6 +687,15 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
                         >
                           <Text style={styles.bubbleTextBot} selectable>
                             {msg.text}
+                          </Text>
+                        </View>
+                      )}
+
+                      {/* Bong bóng gợi ý nối tiếp hội thoại ngay dưới thẻ kết quả */}
+                      {!isUser && msg.card && !!msg.followUpText && (
+                        <View style={[styles.bubbleBase, styles.bubbleBot, styles.followUpBubble]}>
+                          <Text style={styles.bubbleTextBot} selectable>
+                            {msg.followUpText}
                           </Text>
                         </View>
                       )}
@@ -619,7 +715,7 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
                                 key={act.id}
                                 activeOpacity={0.8}
                                 disabled={isTyping}
-                                onPress={() => handleMenuActionPress(act)}
+                                onPress={() => void handleMenuActionPress(act)}
                                 style={[
                                   styles.actionGridCard,
                                   act.accentBg && { backgroundColor: act.accentBg },
@@ -649,7 +745,7 @@ export const NestsuChatbot: React.FC<NestsuChatbotProps> = ({ profile }) => {
                                 key={act.id}
                                 activeOpacity={0.8}
                                 disabled={isTyping}
-                                onPress={() => handleMenuActionPress(act)}
+                                onPress={() => void handleMenuActionPress(act)}
                                 style={styles.actionListRow}
                               >
                                 <Text style={styles.actionEmoji}>{act.icon}</Text>
@@ -1237,10 +1333,17 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFF7ED',
     borderColor: '#FED7AA',
   },
+  followUpBubble: {
+    marginTop: 7,
+    width: '100%',
+    backgroundColor: '#F8FAFF',
+    borderColor: '#BFDBFE',
+  },
   resultCard: {
     paddingHorizontal: 0,
     paddingVertical: 0,
     overflow: 'hidden',
+    width: '100%',
     minWidth: 240,
   },
   resultHeader: {
@@ -1281,7 +1384,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   resultLabel: {
-    width: 118,
+    width: 112,
     fontSize: 12,
     color: '#64748B',
     fontWeight: '600',
@@ -1295,6 +1398,18 @@ const styles = StyleSheet.create({
   resultValueStrong: {
     fontWeight: '800',
     color: '#0050C8',
+  },
+  resultValuePass: {
+    color: '#15803D',
+    fontWeight: '700',
+  },
+  resultValueFail: {
+    color: '#DC2626',
+    fontWeight: '700',
+  },
+  resultValueMuted: {
+    color: '#64748B',
+    fontStyle: 'italic',
   },
   msgMetaRow: {
     flexDirection: 'row',

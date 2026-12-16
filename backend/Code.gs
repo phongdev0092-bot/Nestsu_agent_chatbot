@@ -176,6 +176,35 @@ const NESTSU_QUEUE = {
   PII_PURGE_HOURS: 24
 };
 
+// Sheet quản lý AU / KTV & Tuyến đường (tra cứu trực tiếp 24/7, không cần PC)
+const NESTSU_AU = {
+  SHEET_ID: '17QLc9SlfpPPrR-d1R2BkBxA7DmCI5ZCuhmQffP5F6pY',
+  GID: 1939803573,
+  HEADER_ROW: 1,
+  COL_SHD: 2,                  // B: Số hợp đồng
+  COL_BLOCK: 5,                // E: Block
+  COL_KTV_MAIN: 8,             // H: KTV Chính
+  COL_KTV_SUB: 9,              // I: KTV Kiêm nhiệm
+  COL_WARD: 15,                // O: Phường/Xã
+  COL_STREET: 16,              // P: Tên đường
+  COL_SERVICE: 17,             // Q: Loại dịch vụ
+  COL_STATUS: 18,              // R: Tình trạng HĐ
+  COL_TAP_DIEM: 20,            // T: Tập điểm
+  CACHE_TTL_SEC: 600,          // 10 phút cho từng KTV
+  EMP_CACHE_TTL_SEC: 600,      // 10 phút cho danh bạ nhân sự
+  REFRESH_COOLDOWN_SEC: 60,    // Cooldown làm mới tránh quét 21k dòng liên tục
+  MAX_CACHE_BYTES: 90000,      // An toàn dưới giới hạn 100 KB/key của CacheService
+  CACHE_PREFIX_KTV: 'AU_KTV_V1_',
+  CACHE_KEY_META: 'AU_META_V1',
+  CACHE_KEY_KEYS: 'AU_KEYS_V1',
+  CACHE_KEY_EMP: 'AU_EMP_DIR_V1',
+  CACHE_KEY_REFRESH: 'AU_REFRESH_CD_V1',
+  STREET_MAJOR_THRESHOLD: 10,  // > 10 KH hiện ngay, <= 10 KH gom gọn
+  BLANK_STREET_LABEL: 'Chưa cập nhật tuyến đường',
+  MAX_SHD_MATCHES: 10,
+  MAX_SMALL_STREETS: 120
+};
+
 // Sheet Lịch trực / Off theo Block
 const LICHTRUC = {
   SHEET_ID: '1qd8O1bqbtHmbPUO_HhZv07YS9c27bo1QMWh4yvmQr2U',
@@ -270,6 +299,10 @@ function handleJsonApi_(req) {
     case 'nestsuStatus':           res = apiNestsuStatus(req.token, req.jobId, req.email); break;
     case 'nestsuClaim':            res = apiNestsuClaim(req.workerSecret, req.workerId); break;
     case 'nestsuComplete':         res = apiNestsuComplete(req.workerSecret, req.jobId, req.status, req.resultJson, req.errorMsg, req.workerId); break;
+    // API Chatbot NESTSU — Tra cứu Quản lý AU / KTV & Tuyến đường trực tiếp 24/7
+    case 'nestsuAuByShd':          res = apiNestsuAuByShd(req.token, req.shd, req.email); break;
+    case 'nestsuAuSummary':        res = apiNestsuAuSummary(req.token, req.target, req.forceRefresh, req.email); break;
+    case 'nestsuAuStreets':        res = apiNestsuAuStreets(req.token, req.target, req.includeSmall, req.streetQuery, req.forceRefresh, req.email); break;
     default:                 res = { ok: false, msg: 'Action không hợp lệ: ' + action };
   }
   return jsonOut_(res);
@@ -2990,12 +3023,72 @@ function verifyNestsuWorkerSecret_(providedSecret) {
   return { ok: true };
 }
 
+function normalizeKpiTitle_(raw) {
+  const s = String(raw || '');
+  const nfc = typeof s.normalize === 'function' ? s.normalize('NFC') : s;
+  return nfc.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function kpiAccessLevel_(emp, role) {
+  if (String(role || '').trim().toLowerCase() === 'admin') return 'admin';
+  const title = normalizeKpiTitle_(emp && emp.profile ? emp.profile.title : '');
+  if (title === 'ql quản lý đối tác') return 'admin';
+  if (title === 'đội trưởng triển khai bảo trì') return 'team_lead';
+  return 'self';
+}
+
 function detectNestsuQuery_(raw) {
-  const compact = String(raw || '').replace(/\s+/g, '').toUpperCase();
+  const rawBase = String(raw || '');
+  const rawNfc = (typeof rawBase.normalize === 'function' ? rawBase.normalize('NFC') : rawBase).trim();
+  if (/^kpi:/i.test(rawNfc)) {
+    if (rawNfc.length > 160 || /[\x00-\x1f\x7f]/.test(rawNfc)) return null;
+    const km = rawNfc.match(/^kpi:(\d{4})-(0[1-9]|1[0-2])(?::(self|team|staff|detail)(?::([^:\x00-\x1f\x7f]+))?)?$/i);
+    if (!km) return null;
+    const month = km[1] + '-' + km[2];
+    const scope = (km[3] || 'self').toLowerCase();
+    const target = km[4] ? km[4].replace(/\s+/g, ' ').trim() : '';
+    if (scope === 'self' && target) return null;
+    if (scope === 'staff' && !target) return null;
+    if (scope === 'detail') {
+      const parts = target.split('|');
+      if (!target || parts.length > 3) return null;
+      const detailType = String(parts[0] || '').trim().toLowerCase();
+      if (detailType !== 'late' && detailType !== 'cll30n' && detailType !== 'both') return null;
+      const subScope = (parts.length >= 2 && String(parts[1] || '').trim())
+        ? String(parts[1]).trim().toLowerCase()
+        : 'self';
+      if (subScope !== 'self' && subScope !== 'team' && subScope !== 'staff') return null;
+      const subTarget = parts.length === 3 ? String(parts[2] || '').replace(/\s+/g, ' ').trim() : '';
+      if (subScope === 'self' && subTarget) return null;
+      if (subScope === 'staff' && !subTarget) return null;
+      const normDetail = subScope === 'self'
+        ? detailType
+        : (subTarget ? (detailType + '|' + subScope + '|' + subTarget) : (detailType + '|' + subScope));
+      return {
+        kind: 'kpi',
+        value: 'kpi:' + month + ':detail:' + normDetail,
+        month: month,
+        scope: 'detail',
+        detailType: detailType,
+        subScope: subScope,
+        subTarget: subTarget,
+        target: normDetail
+      };
+    }
+    const normalized = scope === 'self'
+      ? ('kpi:' + month + ':self')
+      : (target ? ('kpi:' + month + ':' + scope + ':' + target) : ('kpi:' + month + ':' + scope));
+    return { kind: 'kpi', value: normalized, month: month, scope: scope, target: target };
+  }
+  const compact = rawBase.replace(/\s+/g, '').toUpperCase();
+  const billMatch = compact.match(/^BILL:(SG[A-Z0-9]{5,12})$/);
+  if (billMatch) {
+    return { kind: 'bill', value: 'bill:' + billMatch[1], shd: billMatch[1] };
+  }
   if (/^SG[A-Z0-9]{5,12}$/.test(compact)) {
     return { kind: 'shd', value: compact };
   }
-  const lower = String(raw || '').trim().toLowerCase();
+  const lower = rawBase.trim().toLowerCase();
   if (/^[0-9a-f:\-.\s]+$/.test(lower)) {
     const hex = lower.replace(/[^0-9a-f]/g, '');
     if (hex.length === 12) {
@@ -3120,8 +3213,28 @@ function apiNestsuEnqueue(token, rawQuery, emailHint) {
     if (!parsed) {
       return {
         ok: false,
-        msg: 'Định dạng không hợp lệ. Gửi Số HĐ dạng SGxxxxxxx hoặc MAC modem dạng 5c:18:dd:27:d2:11.'
+        msg: 'Định dạng không hợp lệ. Gửi Số HĐ dạng SGxxxxxxx, MAC modem dạng 5c:18:dd:27:d2:11, tra cứu cước hoặc KPIs.'
       };
+    }
+
+    if (parsed.kind === 'kpi') {
+      const access = kpiAccessLevel_(s.emp, s.role);
+      const effScope = parsed.scope === 'detail' ? (parsed.subScope || 'self') : parsed.scope;
+      const effTarget = parsed.scope === 'detail' ? (parsed.subTarget || '') : (parsed.target || '');
+      if (effScope !== 'self' && access === 'self') {
+        return {
+          ok: false,
+          forbidden: true,
+          msg: 'Bạn chỉ có quyền xem KPIs cá nhân của mình.'
+        };
+      }
+      if (effScope === 'team' && String(effTarget).toUpperCase() === '__SG01__' && access !== 'admin') {
+        return {
+          ok: false,
+          forbidden: true,
+          msg: 'Đội trưởng chỉ có quyền xem tổng quan team do mình quản lý.'
+        };
+      }
     }
 
     const hb = getNestsuHeartbeat_();
@@ -3290,17 +3403,33 @@ function apiNestsuClaim(workerSecret, workerId) {
     SpreadsheetApp.flush();
 
     const r = vals[pickedIdx];
-    return {
-      ok: true,
-      job: {
-        jobId: String(r[c.jobId] || '').trim(),
-        kind: String(r[c.kind] || '').trim(),
-        query: String(r[c.query] || '').trim(),
-        userEmail: normEmail_(r[c.userEmail] || ''),
-        userName: String(r[c.userName] || '').trim(),
-        createdAt: String(r[c.createdAt] || '').trim()
-      }
+    const jobKind = String(r[c.kind] || '').trim();
+    const jobEmail = normEmail_(r[c.userEmail] || '');
+    const jobObj = {
+      jobId: String(r[c.jobId] || '').trim(),
+      kind: jobKind,
+      query: String(r[c.query] || '').trim(),
+      userEmail: jobEmail,
+      userName: String(r[c.userName] || '').trim(),
+      createdAt: String(r[c.createdAt] || '').trim()
     };
+    if (jobKind.toLowerCase() === 'kpi' && jobEmail) {
+      try {
+        const emp = findEmployee_(jobEmail);
+        const prof = emp && emp.profile ? emp.profile : {};
+        jobObj.userInside = String(prof.inside || '').trim();
+        jobObj.userCode = String(prof.code || '').trim();
+        jobObj.userRole = emp ? roleOf_(jobEmail, emp.role) : 'User';
+        jobObj.userTitle = String(prof.title || '').trim();
+        if (prof.name) jobObj.userName = String(prof.name).trim();
+      } catch (empErr) {
+        jobObj.userInside = '';
+        jobObj.userCode = '';
+        jobObj.userRole = 'User';
+        jobObj.userTitle = '';
+      }
+    }
+    return { ok: true, job: jobObj };
   } catch (e) {
     return serverError_(e);
   } finally {
@@ -3363,5 +3492,907 @@ function apiNestsuComplete(workerSecret, jobId, status, resultJson, errorMsg, wo
     return serverError_(e);
   } finally {
     if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+/* ===================== Chatbot NESTSU: Quản lý AU / KTV & Tuyến đường (GID 1939803573) ===================== */
+
+const AU_PLACEHOLDER_SET_ = {
+  '': true, '-': true, '—': true, '–': true, '0': true,
+  'n/a': true, '#n/a': true, 'na': true, 'null': true, 'none': true,
+  'trong': true, 'chua phan cong': true, 'chua co': true, 'khong co': true,
+  'chua cap nhat': true, 'khong xac dinh': true
+};
+
+function auFoldVi_(val) {
+  const s = String(val === null || val === undefined ? '' : val);
+  const nfc = typeof s.normalize === 'function' ? s.normalize('NFC') : s;
+  const low = nfc.toLowerCase().replace(/đ/g, 'd');
+  const stripped = typeof low.normalize === 'function'
+    ? low.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    : low;
+  return stripped.replace(/\s+/g, ' ').trim();
+}
+
+function auCleanText_(val) {
+  const s = String(val === null || val === undefined ? '' : val);
+  const nfc = typeof s.normalize === 'function' ? s.normalize('NFC') : s;
+  return nfc.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function auCleanKtv_(val) {
+  const raw = auCleanText_(val);
+  if (!raw) return null;
+  const folded = auFoldVi_(raw);
+  if (AU_PLACEHOLDER_SET_[folded]) return null;
+  const key = raw.replace(/\s+/g, '').toLowerCase();
+  if (!key || AU_PLACEHOLDER_SET_[key]) return null;
+  return { raw: raw, key: key };
+}
+
+function auNormStreet_(val) {
+  const clean = auCleanText_(val);
+  if (!clean) {
+    return { key: '__BLANK__', label: NESTSU_AU.BLANK_STREET_LABEL, isBlank: true };
+  }
+  const folded = auFoldVi_(clean);
+  if (AU_PLACEHOLDER_SET_[folded] || clean === '?' || clean === '.') {
+    return { key: '__BLANK__', label: NESTSU_AU.BLANK_STREET_LABEL, isBlank: true };
+  }
+  return { key: clean.toLowerCase(), label: clean, isBlank: false };
+}
+
+function auStatusKind_(val) {
+  const f = auFoldVi_(val);
+  if (!f) return 'other';
+  if (f === 'active' || f.indexOf('dang hoat dong') >= 0 || f.indexOf('hoat dong') >= 0) return 'active';
+  if (f.indexOf('tam ngung') >= 0 || f.indexOf('ngung') >= 0 || f.indexOf('suspend') >= 0) return 'suspended';
+  return 'other';
+}
+
+function auEscapeRegex_(s) {
+  return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function auByteLength_(str) {
+  const s = String(str || '');
+  if (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.newBlob === 'function') {
+    try { return Utilities.newBlob(s).getBytes().length; } catch (e) {}
+  }
+  let bytes = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) { bytes += 4; i++; }
+    else bytes += 3;
+  }
+  return bytes;
+}
+
+function auResolveColumns_(sh) {
+  const lastCol = Math.max(sh.getLastColumn(), 1);
+  const rawHeaders = sh.getRange(NESTSU_AU.HEADER_ROW, 1, 1, lastCol).getDisplayValues()[0];
+  const folded = rawHeaders.map(function (h) { return auFoldVi_(h); });
+  const findCol = function (aliases, fallback) {
+    for (let a = 0; a < aliases.length; a++) {
+      const idx = folded.indexOf(aliases[a]);
+      if (idx >= 0) return idx + 1;
+    }
+    return fallback <= lastCol ? fallback : 0;
+  };
+  return {
+    lastCol: lastCol,
+    shd: findCol(['so hop dong', 'shd', 'so hd', 'contract'], NESTSU_AU.COL_SHD),
+    block: findCol(['block'], NESTSU_AU.COL_BLOCK),
+    ktvMain: findCol(['ktv chinh', 'ktv phu trach'], NESTSU_AU.COL_KTV_MAIN),
+    ktvSub: findCol(['ktv kiem nhiem'], NESTSU_AU.COL_KTV_SUB),
+    ward: findCol(['phuong/xa', 'phuong xa', 'phuong'], NESTSU_AU.COL_WARD),
+    street: findCol(['ten duong', 'tuyen duong', 'duong'], NESTSU_AU.COL_STREET),
+    service: findCol(['loai dich vu', 'dich vu'], NESTSU_AU.COL_SERVICE),
+    status: findCol(['tinh trang hd', 'trang thai hd', 'tinh trang', 'trang thai'], NESTSU_AU.COL_STATUS),
+    tapDiem: findCol(['tap diem'], NESTSU_AU.COL_TAP_DIEM)
+  };
+}
+
+function auLoadEmployeeDir_() {
+  let cache = null;
+  try { cache = CacheService.getScriptCache(); } catch (e) {}
+  if (cache) {
+    try {
+      const hit = cache.get(NESTSU_AU.CACHE_KEY_EMP);
+      if (hit) {
+        const parsed = JSON.parse(hit);
+        if (parsed && parsed.byInside && Array.isArray(parsed.list)) return parsed;
+      }
+    } catch (e) {}
+  }
+
+  const sh = getDataSheet_();
+  const lastRow = sh.getLastRow();
+  const lastCol = sh.getLastColumn();
+  const dir = { byInside: {}, list: [] };
+  if (lastRow <= CONFIG.HEADER_ROW || lastCol <= 0) return dir;
+
+  const headers = sh.getRange(CONFIG.HEADER_ROW, 1, 1, lastCol).getDisplayValues()[0].map(auFoldVi_);
+  const colIdx = function (aliases, fallback1) {
+    for (let a = 0; a < aliases.length; a++) {
+      const idx = headers.indexOf(aliases[a]);
+      if (idx >= 0) return idx;
+    }
+    return fallback1 && fallback1 <= lastCol ? (fallback1 - 1) : -1;
+  };
+
+  const cName = colIdx(['ho ten nv', 'ho va ten'], 5);
+  const cCode = colIdx(['ma nv', 'msnv'], 6);
+  const cInside = colIdx(['inside account', 'account inside', 'tai khoan inside'], 7);
+  const cBlock = colIdx(['block'], 4);
+  const cStatus = colIdx(['tinh trang tai khoan'], 13);
+  const cLeaderCode = colIdx(['ma nv doi truong', 'ma doi truong'], 24);
+  const cLeaderName = colIdx(['ho ten doi truong', 'doi truong'], 25);
+
+  const maxIdx = Math.max(cName, cCode, cInside, cBlock, cStatus, cLeaderCode, cLeaderName);
+  if (maxIdx < 0) return dir;
+
+  const n = lastRow - CONFIG.HEADER_ROW;
+  const rows = sh.getRange(CONFIG.HEADER_ROW + 1, 1, n, maxIdx + 1).getDisplayValues();
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const name = cName >= 0 ? auCleanText_(r[cName]) : '';
+    const code = cCode >= 0 ? auCleanText_(r[cCode]).toUpperCase() : '';
+    const insideRaw = cInside >= 0 ? auCleanText_(r[cInside]) : '';
+    const insideCleaned = auCleanKtv_(insideRaw);
+    const ik = insideCleaned ? insideCleaned.key : '';
+    if (!name && !code && !ik) continue;
+    const rec = {
+      i: insideCleaned ? insideCleaned.raw : '',
+      ik: ik,
+      n: name,
+      c: code,
+      b: cBlock >= 0 ? auCleanText_(r[cBlock]) : '',
+      lc: cLeaderCode >= 0 ? auCleanText_(r[cLeaderCode]).toUpperCase() : '',
+      ln: cLeaderName >= 0 ? auCleanText_(r[cLeaderName]) : '',
+      st: cStatus >= 0 ? auCleanText_(r[cStatus]) : ''
+    };
+    dir.list.push(rec);
+    if (ik && !dir.byInside[ik]) {
+      dir.byInside[ik] = rec;
+    }
+  }
+
+  if (cache) {
+    try {
+      const json = JSON.stringify(dir);
+      if (auByteLength_(json) <= NESTSU_AU.MAX_CACHE_BYTES) {
+        cache.put(NESTSU_AU.CACHE_KEY_EMP, json, NESTSU_AU.EMP_CACHE_TTL_SEC);
+      }
+    } catch (e) {}
+  }
+  return dir;
+}
+
+function auFormatKtv_(cleaned, dir) {
+  if (!cleaned) return null;
+  const rec = dir && dir.byInside ? dir.byInside[cleaned.key] : null;
+  const name = rec && rec.n ? rec.n : '';
+  return {
+    account: cleaned.raw,
+    name: name,
+    label: name ? (name + ' (' + cleaned.raw + ')') : cleaned.raw
+  };
+}
+
+function auIsInLeaderTeam_(rec, callerInsideKey, callerCode, callerNameFold) {
+  if (!rec) return false;
+  if (callerInsideKey && rec.ik && rec.ik === callerInsideKey) return true;
+  if (callerCode && rec.lc && rec.lc === callerCode) return true;
+  if (callerNameFold && rec.ln && auFoldVi_(rec.ln) === callerNameFold) return true;
+  return false;
+}
+
+function auResolveTarget_(callerEmp, callerRole, rawTarget, dir) {
+  const level = kpiAccessLevel_(callerEmp, callerRole);
+  const profile = callerEmp && callerEmp.profile ? callerEmp.profile : {};
+  const callerInside = auCleanKtv_(profile.inside);
+  const callerInsideKey = callerInside ? callerInside.key : '';
+  const callerCode = auCleanText_(profile.code).toUpperCase();
+  const callerName = auCleanText_(profile.name);
+  const callerNameFold = auFoldVi_(callerName);
+
+  const cleanTarget = auCleanText_(rawTarget);
+  const selfResult = function () {
+    if (!callerInside) {
+      return {
+        ok: false,
+        status: 'NO_IDENTITY',
+        msg: 'Tài khoản của bạn chưa được gắn mã tài khoản kỹ thuật trong danh sách nhân sự nên NestSu chưa thể đếm AU.'
+      };
+    }
+    const rec = dir && dir.byInside ? dir.byInside[callerInside.key] : null;
+    return {
+      ok: true,
+      isSelf: true,
+      access: level,
+      insideKey: callerInside.key,
+      account: callerInside.raw,
+      name: callerName || (rec ? rec.n : ''),
+      code: callerCode || (rec ? rec.c : ''),
+      block: auCleanText_(profile.block) || (rec ? rec.b : ''),
+      unmappedAccount: false
+    };
+  };
+
+  if (!cleanTarget) return selfResult();
+
+  const targetKey = cleanTarget.replace(/\s+/g, '').toLowerCase();
+  const targetUpper = cleanTarget.toUpperCase();
+  const targetFold = auFoldVi_(cleanTarget);
+
+  if (
+    (callerInsideKey && targetKey === callerInsideKey) ||
+    (callerCode && targetUpper === callerCode) ||
+    (callerNameFold && targetFold === callerNameFold)
+  ) {
+    return selfResult();
+  }
+
+  if (level === 'self') {
+    return {
+      ok: false,
+      status: 'FORBIDDEN',
+      msg: 'Bạn chỉ có quyền xem thống kê AU và tuyến đường của chính mình.'
+    };
+  }
+
+  const list = (dir && Array.isArray(dir.list)) ? dir.list : [];
+  const wordRe = targetFold ? new RegExp('(^|\\s)' + auEscapeRegex_(targetFold) + '(\\s|$)') : null;
+  const isSingleWord = targetFold && targetFold.indexOf(' ') < 0;
+  const tiers = [[], [], [], [], [], []];
+  for (let i = 0; i < list.length; i++) {
+    const rec = list[i];
+    const nameFold = auFoldVi_(rec.n);
+    const words = nameFold ? nameFold.split(' ') : [];
+    const lastWord = words.length > 0 ? words[words.length - 1] : '';
+    if (rec.ik && rec.ik === targetKey) {
+      tiers[0].push(rec);
+    } else if (rec.c && rec.c === targetUpper) {
+      tiers[1].push(rec);
+    } else if (nameFold && nameFold === targetFold) {
+      tiers[2].push(rec);
+    } else if (isSingleWord && lastWord && lastWord === targetFold) {
+      tiers[3].push(rec);
+    } else if (wordRe && nameFold && wordRe.test(nameFold)) {
+      tiers[4].push(rec);
+    } else if (targetKey.length >= 3 && rec.ik && rec.ik.indexOf(targetKey) >= 0) {
+      tiers[5].push(rec);
+    }
+  }
+
+  let matched = [];
+  for (let t = 0; t < tiers.length; t++) {
+    if (tiers[t].length > 0) { matched = tiers[t]; break; }
+  }
+
+  // Khử trùng lặp theo insideKey (hoặc mã NV nếu chưa có inside)
+  const seen = Object.create(null);
+  const uniq = [];
+  for (let i = 0; i < matched.length; i++) {
+    const m = matched[i];
+    const dk = m.ik || ('code:' + m.c) || ('name:' + auFoldVi_(m.n));
+    if (seen[dk]) continue;
+    seen[dk] = true;
+    uniq.push(m);
+  }
+  matched = uniq;
+
+  if (level === 'team_lead' && matched.length > 0) {
+    const inTeam = matched.filter(function (m) {
+      return auIsInLeaderTeam_(m, callerInsideKey, callerCode, callerNameFold);
+    });
+    if (inTeam.length === 0) {
+      return {
+        ok: false,
+        status: 'FORBIDDEN',
+        msg: 'Đội trưởng chỉ có quyền xem thống kê AU và tuyến đường của nhân sự thuộc đội mình quản lý.'
+      };
+    }
+    matched = inTeam;
+  }
+
+  if (matched.length === 0) {
+    if (level === 'admin' && /^[a-z0-9._\-]{3,40}$/i.test(cleanTarget) && cleanTarget.indexOf('.') >= 0) {
+      return {
+        ok: true,
+        isSelf: false,
+        access: level,
+        insideKey: targetKey,
+        account: cleanTarget,
+        name: '',
+        code: '',
+        block: '',
+        unmappedAccount: true
+      };
+    }
+    return {
+      ok: false,
+      status: 'NO_DATA',
+      target: cleanTarget,
+      msg: 'Không tìm thấy nhân sự nào khớp với "' + cleanTarget + '" trong danh sách nhân sự.'
+    };
+  }
+
+  if (matched.length > 1) {
+    return {
+      ok: false,
+      status: 'AMBIGUOUS',
+      target: cleanTarget,
+      msg: 'Tìm thấy ' + matched.length + ' nhân sự khớp với "' + cleanTarget + '". Bạn chọn đúng một người bên dưới nhé.',
+      candidates: matched.slice(0, 8).map(function (m) {
+        return { account: m.i, name: m.n, code: m.c, block: m.b };
+      })
+    };
+  }
+
+  const one = matched[0];
+  if (!one.ik) {
+    return {
+      ok: false,
+      status: 'NO_IDENTITY',
+      targetName: one.n,
+      msg: 'Nhân sự ' + (one.n || cleanTarget) + ' chưa được gắn mã tài khoản kỹ thuật trong danh sách nhân sự.'
+    };
+  }
+  return {
+    ok: true,
+    isSelf: one.ik === callerInsideKey,
+    access: level,
+    insideKey: one.ik,
+    account: one.i,
+    name: one.n,
+    code: one.c,
+    block: one.b,
+    unmappedAccount: false
+  };
+}
+
+function auEmptyRecord_() {
+  return { m: 0, a: 0, s: 0, o: 0, d: 0, k: 0, st: [] };
+}
+
+function auRebuildAllKtvCache_(sh, cols, cache) {
+  const n = sh.getLastRow() - NESTSU_AU.HEADER_ROW;
+  const updatedAt = fmtNowVn_();
+  const records = Object.create(null);
+
+  if (n > 0 && cols.shd > 0 && cols.ktvMain > 0) {
+    const startRow = NESTSU_AU.HEADER_ROW + 1;
+    const shdCol = sh.getRange(startRow, cols.shd, n, 1).getValues();
+    let ktvMainCol = null;
+    let ktvSubCol = null;
+    let ktvPair = null;
+    if (cols.ktvSub === cols.ktvMain + 1) {
+      ktvPair = sh.getRange(startRow, cols.ktvMain, n, 2).getValues();
+    } else {
+      ktvMainCol = sh.getRange(startRow, cols.ktvMain, n, 1).getValues();
+      ktvSubCol = cols.ktvSub > 0 ? sh.getRange(startRow, cols.ktvSub, n, 1).getValues() : null;
+    }
+    const streetCol = cols.street > 0 ? sh.getRange(startRow, cols.street, n, 1).getValues() : null;
+    const statusCol = cols.status > 0 ? sh.getRange(startRow, cols.status, n, 1).getValues() : null;
+
+    const buckets = Object.create(null);
+    const getBucket = function (key) {
+      if (!buckets[key]) {
+        buckets[key] = {
+          mainShds: Object.create(null),
+          subShds: Object.create(null),
+          dupMain: 0
+        };
+      }
+      return buckets[key];
+    };
+
+    for (let i = 0; i < n; i++) {
+      const shd = String(shdCol[i][0] === null || shdCol[i][0] === undefined ? '' : shdCol[i][0])
+        .replace(/\s+/g, '')
+        .toUpperCase();
+      if (!shd) continue;
+
+      const rawMain = ktvPair ? ktvPair[i][0] : ktvMainCol[i][0];
+      const rawSub = ktvPair ? ktvPair[i][1] : (ktvSubCol ? ktvSubCol[i][0] : '');
+      const mainKtv = auCleanKtv_(rawMain);
+      const subKtv = auCleanKtv_(rawSub);
+
+      if (mainKtv) {
+        const b = getBucket(mainKtv.key);
+        const stInfo = auNormStreet_(streetCol ? streetCol[i][0] : '');
+        const stKind = auStatusKind_(statusCol ? statusCol[i][0] : '');
+        const prev = b.mainShds[shd];
+        if (!prev) {
+          b.mainShds[shd] = { sk: stInfo.key, sl: stInfo.label, sb: stInfo.isBlank, st: stKind };
+        } else {
+          b.dupMain++;
+          // Ưu tiên giữ tuyến đường hợp lệ & trạng thái Active nếu có dòng trùng SHD
+          if (prev.sb && !stInfo.isBlank) {
+            prev.sk = stInfo.key;
+            prev.sl = stInfo.label;
+            prev.sb = false;
+          }
+          if (prev.st !== 'active' && stKind === 'active') {
+            prev.st = 'active';
+          }
+        }
+      }
+
+      if (subKtv) {
+        const bs = getBucket(subKtv.key);
+        bs.subShds[shd] = true;
+      }
+    }
+
+    const keys = Object.keys(buckets);
+    for (let ki = 0; ki < keys.length; ki++) {
+      const k = keys[ki];
+      const b = buckets[k];
+      let totalMain = 0;
+      let activeMain = 0;
+      let suspendedMain = 0;
+      let otherMain = 0;
+      const streetMap = Object.create(null);
+
+      const mainIds = Object.keys(b.mainShds);
+      for (let j = 0; j < mainIds.length; j++) {
+        const info = b.mainShds[mainIds[j]];
+        totalMain++;
+        if (info.st === 'active') activeMain++;
+        else if (info.st === 'suspended') suspendedMain++;
+        else otherMain++;
+
+        let entry = streetMap[info.sk];
+        if (!entry) {
+          entry = { k: info.sk, l: info.sl, b: info.sb ? 1 : 0, c: 0 };
+          streetMap[info.sk] = entry;
+        }
+        entry.c++;
+      }
+
+      let totalSub = 0;
+      const subIds = Object.keys(b.subShds);
+      for (let j = 0; j < subIds.length; j++) {
+        if (!b.mainShds[subIds[j]]) totalSub++;
+      }
+
+      const streetList = Object.keys(streetMap).map(function (sk) { return streetMap[sk]; });
+      streetList.sort(function (x, y) {
+        if (y.c !== x.c) return y.c - x.c;
+        if (x.b !== y.b) return x.b - y.b;
+        return x.l < y.l ? -1 : (x.l > y.l ? 1 : 0);
+      });
+
+      records[k] = {
+        m: totalMain,
+        a: activeMain,
+        s: suspendedMain,
+        o: otherMain,
+        d: b.dupMain,
+        k: totalSub,
+        st: streetList.map(function (x) { return [x.l, x.c, x.b]; })
+      };
+    }
+  }
+
+  const allKeys = Object.keys(records);
+  const meta = { updatedAt: updatedAt, totalRows: Math.max(n, 0), ktvCount: allKeys.length };
+
+  if (cache) {
+    try {
+      const batch = {};
+      let batchBytes = 0;
+      let batchCount = 0;
+      const flushBatch = function () {
+        if (batchCount === 0) return;
+        if (typeof cache.putAll === 'function') {
+          cache.putAll(batch, NESTSU_AU.CACHE_TTL_SEC);
+        } else {
+          Object.keys(batch).forEach(function (bk) { cache.put(bk, batch[bk], NESTSU_AU.CACHE_TTL_SEC); });
+        }
+        Object.keys(batch).forEach(function (bk) { delete batch[bk]; });
+        batchBytes = 0;
+        batchCount = 0;
+      };
+
+      for (let i = 0; i < allKeys.length; i++) {
+        const k = allKeys[i];
+        const json = JSON.stringify(records[k]);
+        const bytes = auByteLength_(json);
+        if (bytes > NESTSU_AU.MAX_CACHE_BYTES) {
+          continue;
+        }
+        if (batchCount >= 180 || batchBytes + bytes > 450000) {
+          flushBatch();
+        }
+        batch[NESTSU_AU.CACHE_PREFIX_KTV + k] = json;
+        batchBytes += bytes;
+        batchCount++;
+      }
+      flushBatch();
+
+      const keysJson = JSON.stringify(allKeys);
+      if (auByteLength_(keysJson) <= NESTSU_AU.MAX_CACHE_BYTES) {
+        cache.put(NESTSU_AU.CACHE_KEY_KEYS, keysJson, NESTSU_AU.CACHE_TTL_SEC);
+      }
+      cache.put(NESTSU_AU.CACHE_KEY_META, JSON.stringify(meta), NESTSU_AU.CACHE_TTL_SEC);
+    } catch (e) {}
+  }
+
+  return { records: records, meta: meta };
+}
+
+function auReadCachedRecord_(cache, insideKey) {
+  if (!cache) return null;
+  try {
+    const metaRaw = cache.get(NESTSU_AU.CACHE_KEY_META);
+    if (!metaRaw) return null;
+    const meta = JSON.parse(metaRaw);
+    const raw = cache.get(NESTSU_AU.CACHE_PREFIX_KTV + insideKey);
+    if (raw) {
+      return { record: JSON.parse(raw), meta: meta };
+    }
+    const keysRaw = cache.get(NESTSU_AU.CACHE_KEY_KEYS);
+    if (keysRaw) {
+      const keys = JSON.parse(keysRaw);
+      if (Array.isArray(keys) && keys.indexOf(insideKey) < 0) {
+        return { record: auEmptyRecord_(), meta: meta };
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
+function auGetKtvRecord_(insideKey, forceRefresh) {
+  let cache = null;
+  try { cache = CacheService.getScriptCache(); } catch (e) {}
+
+  let shouldForce = !!forceRefresh;
+  let refreshCooldown = false;
+  if (shouldForce && cache) {
+    try {
+      if (cache.get(NESTSU_AU.CACHE_KEY_REFRESH)) {
+        shouldForce = false;
+        refreshCooldown = true;
+      }
+    } catch (e) {}
+  }
+
+  if (!shouldForce) {
+    const cached = auReadCachedRecord_(cache, insideKey);
+    if (cached) {
+      return {
+        record: cached.record,
+        meta: cached.meta,
+        fromCache: true,
+        refreshCooldown: refreshCooldown
+      };
+    }
+  }
+
+  let lock = null;
+  let locked = false;
+  try {
+    if (typeof LockService !== 'undefined' && LockService && typeof LockService.getScriptLock === 'function') {
+      lock = LockService.getScriptLock();
+      locked = lock.tryLock(15000);
+    }
+    if (!shouldForce) {
+      const cachedAgain = auReadCachedRecord_(cache, insideKey);
+      if (cachedAgain) {
+        return {
+          record: cachedAgain.record,
+          meta: cachedAgain.meta,
+          fromCache: true,
+          refreshCooldown: refreshCooldown
+        };
+      }
+    } else if (cache) {
+      try { cache.put(NESTSU_AU.CACHE_KEY_REFRESH, '1', NESTSU_AU.REFRESH_COOLDOWN_SEC); } catch (e) {}
+    }
+
+    const sh = getSheetByGidRequired_(NESTSU_AU.SHEET_ID, NESTSU_AU.GID, 'Quản lý AU');
+    const cols = auResolveColumns_(sh);
+    if (cols.shd <= 0 || cols.ktvMain <= 0) {
+      throw new Error('Không tìm thấy cột Số hợp đồng hoặc KTV Chính');
+    }
+    const built = auRebuildAllKtvCache_(sh, cols, cache);
+    return {
+      record: built.records[insideKey] || auEmptyRecord_(),
+      meta: built.meta,
+      fromCache: false,
+      refreshCooldown: false
+    };
+  } finally {
+    if (locked && lock) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+function apiNestsuAuByShd(token, rawShd, emailHint) {
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+
+    const shd = String(rawShd || '').replace(/\s+/g, '').toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9._\-\/]{4,24}$/.test(shd)) {
+      return { ok: true, status: 'INVALID', shd: shd, msg: 'Số Hợp Đồng không hợp lệ.' };
+    }
+
+    const sh = getSheetByGidRequired_(NESTSU_AU.SHEET_ID, NESTSU_AU.GID, 'Quản lý AU');
+    const cols = auResolveColumns_(sh);
+    if (cols.shd <= 0 || cols.ktvMain <= 0) {
+      return { ok: true, status: 'UNAVAILABLE', shd: shd };
+    }
+
+    const n = sh.getLastRow() - NESTSU_AU.HEADER_ROW;
+    const nowStr = fmtNowVn_();
+    if (n <= 0) {
+      return { ok: true, status: 'NO_DATA', shd: shd, matches: [], matchCount: 0, updatedAt: nowStr };
+    }
+
+    const pattern = '^\\s*' + auEscapeRegex_(shd) + '\\s*$';
+    const foundRanges = sh.getRange(NESTSU_AU.HEADER_ROW + 1, cols.shd, n, 1)
+      .createTextFinder(pattern)
+      .useRegularExpression(true)
+      .matchCase(false)
+      .findAll();
+
+    if (!foundRanges || foundRanges.length === 0) {
+      return { ok: true, status: 'NO_DATA', shd: shd, matches: [], matchCount: 0, updatedAt: nowStr };
+    }
+
+    const readWidth = Math.max(
+      cols.shd, cols.block, cols.ktvMain, cols.ktvSub,
+      cols.ward, cols.street, cols.service, cols.status, cols.tapDiem
+    );
+    const seenRows = Object.create(null);
+    const rawMatches = [];
+    for (let i = 0; i < foundRanges.length && rawMatches.length < NESTSU_AU.MAX_SHD_MATCHES; i++) {
+      const rowNum = foundRanges[i].getRow();
+      if (seenRows[rowNum]) continue;
+      seenRows[rowNum] = true;
+      const row = sh.getRange(rowNum, 1, 1, readWidth).getDisplayValues()[0];
+      const cellShd = String(row[cols.shd - 1] || '').replace(/\s+/g, '').toUpperCase();
+      if (cellShd !== shd) continue;
+      rawMatches.push({ rowNum: rowNum, row: row });
+    }
+
+    if (rawMatches.length === 0) {
+      return { ok: true, status: 'NO_DATA', shd: shd, matches: [], matchCount: 0, updatedAt: nowStr };
+    }
+
+    const dir = auLoadEmployeeDir_();
+    const pick = function (row, col) { return col > 0 ? auCleanText_(row[col - 1]) : ''; };
+    const matches = rawMatches.map(function (item) {
+      const r = item.row;
+      return {
+        shd: shd,
+        ktvMain: auFormatKtv_(auCleanKtv_(cols.ktvMain > 0 ? r[cols.ktvMain - 1] : ''), dir),
+        ktvSub: auFormatKtv_(auCleanKtv_(cols.ktvSub > 0 ? r[cols.ktvSub - 1] : ''), dir),
+        street: pick(r, cols.street),
+        ward: pick(r, cols.ward),
+        block: pick(r, cols.block),
+        service: pick(r, cols.service),
+        status: pick(r, cols.status),
+        tapDiem: pick(r, cols.tapDiem),
+        rowNum: item.rowNum
+      };
+    });
+
+    return {
+      ok: true,
+      status: 'FOUND',
+      shd: shd,
+      matches: matches,
+      matchCount: matches.length,
+      truncated: foundRanges.length > NESTSU_AU.MAX_SHD_MATCHES,
+      updatedAt: nowStr
+    };
+  } catch (e) {
+    return serverError_(e);
+  }
+}
+
+function auBuildKtvInfo_(resolved) {
+  return {
+    account: resolved.account,
+    name: resolved.name,
+    label: resolved.name ? (resolved.name + ' (' + resolved.account + ')') : resolved.account,
+    code: resolved.code,
+    block: resolved.block,
+    isSelf: resolved.isSelf
+  };
+}
+
+function apiNestsuAuSummary(token, rawTarget, forceRefresh, emailHint) {
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+
+    const dir = auLoadEmployeeDir_();
+    const resolved = auResolveTarget_(s.emp, s.role, rawTarget, dir);
+    if (!resolved.ok) {
+      return {
+        ok: true,
+        status: resolved.status,
+        msg: resolved.msg,
+        target: resolved.target,
+        targetName: resolved.targetName,
+        candidates: resolved.candidates
+      };
+    }
+
+    const got = auGetKtvRecord_(resolved.insideKey, !!forceRefresh);
+    const rec = got.record || auEmptyRecord_();
+    const threshold = NESTSU_AU.STREET_MAJOR_THRESHOLD;
+    let majorStreetCount = 0;
+    let majorCustomerCount = 0;
+    let smallStreetCount = 0;
+    let smallCustomerCount = 0;
+    const streets = Array.isArray(rec.st) ? rec.st : [];
+    for (let i = 0; i < streets.length; i++) {
+      const cnt = Number(streets[i][1]) || 0;
+      if (cnt > threshold) {
+        majorStreetCount++;
+        majorCustomerCount += cnt;
+      } else {
+        smallStreetCount++;
+        smallCustomerCount += cnt;
+      }
+    }
+
+    if (resolved.unmappedAccount && rec.m === 0 && rec.k === 0) {
+      return {
+        ok: true,
+        status: 'NO_DATA',
+        target: resolved.account,
+        msg: 'Không tìm thấy hợp đồng nào gắn với tài khoản "' + resolved.account + '".',
+        updatedAt: got.meta ? got.meta.updatedAt : fmtNowVn_()
+      };
+    }
+
+    return {
+      ok: true,
+      status: 'FOUND',
+      access: resolved.access,
+      ktv: auBuildKtvInfo_(resolved),
+      totalMain: rec.m,
+      activeMain: rec.a,
+      suspendedMain: rec.s,
+      otherMain: rec.o,
+      duplicateMain: rec.d,
+      totalSub: rec.k,
+      threshold: threshold,
+      totalStreets: streets.length,
+      majorStreetCount: majorStreetCount,
+      majorCustomerCount: majorCustomerCount,
+      smallStreetCount: smallStreetCount,
+      smallCustomerCount: smallCustomerCount,
+      updatedAt: got.meta ? got.meta.updatedAt : fmtNowVn_(),
+      fromCache: got.fromCache,
+      refreshCooldown: got.refreshCooldown
+    };
+  } catch (e) {
+    return serverError_(e);
+  }
+}
+
+function apiNestsuAuStreets(token, rawTarget, includeSmall, rawStreetQuery, forceRefresh, emailHint) {
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+
+    const dir = auLoadEmployeeDir_();
+    const resolved = auResolveTarget_(s.emp, s.role, rawTarget, dir);
+    if (!resolved.ok) {
+      return {
+        ok: true,
+        status: resolved.status,
+        msg: resolved.msg,
+        target: resolved.target,
+        targetName: resolved.targetName,
+        candidates: resolved.candidates
+      };
+    }
+
+    const got = auGetKtvRecord_(resolved.insideKey, !!forceRefresh);
+    const rec = got.record || auEmptyRecord_();
+    const threshold = NESTSU_AU.STREET_MAJOR_THRESHOLD;
+
+    if (resolved.unmappedAccount && rec.m === 0 && rec.k === 0) {
+      return {
+        ok: true,
+        status: 'NO_DATA',
+        target: resolved.account,
+        msg: 'Không tìm thấy hợp đồng nào gắn với tài khoản "' + resolved.account + '".',
+        updatedAt: got.meta ? got.meta.updatedAt : fmtNowVn_()
+      };
+    }
+
+    const rawStreets = Array.isArray(rec.st) ? rec.st : [];
+    const streetQuery = auCleanText_(rawStreetQuery);
+    const base = {
+      ok: true,
+      status: 'FOUND',
+      access: resolved.access,
+      ktv: auBuildKtvInfo_(resolved),
+      threshold: threshold,
+      totalMain: rec.m,
+      activeMain: rec.a,
+      suspendedMain: rec.s,
+      otherMain: rec.o,
+      duplicateMain: rec.d,
+      totalSub: rec.k,
+      totalStreets: rawStreets.length,
+      updatedAt: got.meta ? got.meta.updatedAt : fmtNowVn_(),
+      fromCache: got.fromCache,
+      refreshCooldown: got.refreshCooldown
+    };
+
+    if (streetQuery) {
+      const qFold = auFoldVi_(streetQuery);
+      const qAlt = qFold.replace(/^duong\s+/, '').trim();
+      const runStreetSearch = function (needle) {
+        const exact = [];
+        const partial = [];
+        if (!needle) return exact;
+        for (let i = 0; i < rawStreets.length; i++) {
+          const label = String(rawStreets[i][0] || '');
+          const count = Number(rawStreets[i][1]) || 0;
+          const isBlank = !!rawStreets[i][2];
+          const lFold = auFoldVi_(label);
+          if (lFold === needle) exact.push({ street: label, count: count, isBlank: isBlank });
+          else if (lFold.indexOf(needle) >= 0) partial.push({ street: label, count: count, isBlank: isBlank });
+        }
+        return exact.length > 0 ? exact : partial;
+      };
+      let matched = runStreetSearch(qFold);
+      if (matched.length === 0 && qAlt && qAlt !== qFold) {
+        matched = runStreetSearch(qAlt);
+      }
+      let matchedTotal = 0;
+      for (let i = 0; i < matched.length; i++) matchedTotal += matched[i].count;
+      base.mode = 'search';
+      base.streetQuery = streetQuery;
+      base.matched = matched.slice(0, 40);
+      base.matchedCount = matched.length;
+      base.matchedTotal = matchedTotal;
+      return base;
+    }
+
+    const major = [];
+    const smallAll = [];
+    let smallCustomerCount = 0;
+    for (let i = 0; i < rawStreets.length; i++) {
+      const item = {
+        street: String(rawStreets[i][0] || ''),
+        count: Number(rawStreets[i][1]) || 0,
+        isBlank: !!rawStreets[i][2]
+      };
+      if (item.count > threshold) {
+        major.push(item);
+      } else {
+        smallAll.push(item);
+        smallCustomerCount += item.count;
+      }
+    }
+
+    base.mode = 'list';
+    base.major = major;
+    base.smallSummary = {
+      streetCount: smallAll.length,
+      customerCount: smallCustomerCount
+    };
+    base.includeSmall = !!includeSmall;
+    base.small = includeSmall ? smallAll.slice(0, NESTSU_AU.MAX_SMALL_STREETS) : [];
+    base.smallTruncated = !!includeSmall && smallAll.length > NESTSU_AU.MAX_SMALL_STREETS;
+    return base;
+  } catch (e) {
+    return serverError_(e);
   }
 }

@@ -82,7 +82,7 @@ async def lookup(body: LookupBody, x_nestsu_token: str | None = Header(default=N
             status_code=400,
             content={
                 "ok": False,
-                "error": "Định dạng không hợp lệ. Gửi Số HĐ dạng SGxxxxxxx hoặc MAC modem dạng 5c:18:dd:27:d2:11.",
+                "error": "Định dạng không hợp lệ. Gửi Số HĐ dạng SGxxxxxxx, MAC modem dạng 5c:18:dd:27:d2:11 hoặc bill:SGxxxxxxx.",
             },
         )
     started = time.time()
@@ -90,6 +90,19 @@ async def lookup(body: LookupBody, x_nestsu_token: str | None = Header(default=N
         data = await run_in_threadpool(worker.lookup, value)
         return {"ok": True, **data}
     except LookupError_ as exc:
+        if kind == "bill":
+            shd_only = value.split(":", 1)[1].upper() if ":" in value else value.upper()
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "ok": True,
+                    "type": "bill",
+                    "status": "UNAVAILABLE",
+                    "query": shd_only,
+                    "message": "NestSu tạm thời chưa tra được cước lúc này. Bạn vui lòng thử lại sau ít phút nhé!",
+                    "elapsed_ms": int((time.time() - started) * 1000),
+                },
+            )
         return JSONResponse(
             status_code=200,
             content={"ok": False, "type": kind, "query": value, "error": str(exc),

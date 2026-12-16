@@ -25,6 +25,7 @@ import socket
 import sys
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 
@@ -109,6 +110,84 @@ def _post_gas(
     }
 
 
+_KPI_UNAVAILABLE_MSG = "NestSu tạm thời chưa lấy được dữ liệu KPIs lúc này. Bạn vui lòng thử lại sau ít phút nhé!"
+_BILL_UNAVAILABLE_MSG = "NestSu tạm thời chưa tra được cước lúc này. Bạn vui lòng thử lại sau ít phút nhé!"
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_loopback_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in _LOOPBACK_HOSTS
+    except Exception:
+        return False
+
+
+def _lookup_kpi_internal(
+    session: requests.Session,
+    kpi_api_url: str,
+    kpi_secret: str,
+    job: dict[str, Any],
+    timeout: float = 45.0,
+) -> dict[str, Any]:
+    """Gọi endpoint KPIs nội bộ trên Tool MYBAE AUTO (không mở Chrome/Selenium)."""
+    query = str(job.get("query") or "").strip()
+    if not kpi_secret:
+        print(
+            f"[{_now_vn_str()}] [CẢNH BÁO] Thiếu NESTSU_KPI_SECRET trong .env — không thể xử lý job KPIs.",
+            flush=True,
+        )
+        return {"ok": True, "type": "kpi", "status": "UNAVAILABLE", "message": _KPI_UNAVAILABLE_MSG}
+
+    if not _is_loopback_url(kpi_api_url):
+        print(
+            f"[{_now_vn_str()}] [CẢNH BÁO] NESTSU_KPI_API_URL phải trỏ về localhost/127.0.0.1 để bảo vệ secret.",
+            flush=True,
+        )
+        return {"ok": True, "type": "kpi", "status": "UNAVAILABLE", "message": _KPI_UNAVAILABLE_MSG}
+
+    body = {
+        "query": query,
+        "caller": {
+            "email": str(job.get("userEmail") or "").strip().lower(),
+            "name": str(job.get("userName") or "").strip(),
+            "inside": str(job.get("userInside") or "").strip(),
+            "code": str(job.get("userCode") or "").strip(),
+            "role": str(job.get("userRole") or "User").strip(),
+            "title": str(job.get("userTitle") or "").strip(),
+        },
+    }
+    try:
+        res = session.post(
+            kpi_api_url,
+            json=body,
+            headers={"X-Nestsu-Internal-Secret": kpi_secret},
+            timeout=timeout,
+            proxies={"http": None, "https": None},
+        )
+    except Exception as exc:
+        print(f"[{_now_vn_str()}] << KPIs không kết nối được Tool MYBAE AUTO: {exc}", flush=True)
+        return {"ok": True, "type": "kpi", "status": "UNAVAILABLE", "message": _KPI_UNAVAILABLE_MSG}
+
+    if res.status_code != 200:
+        print(
+            f"[{_now_vn_str()}] << KPIs API trả HTTP {res.status_code} (kiểm tra Tool MYBAE AUTO và NESTSU_KPI_SECRET).",
+            flush=True,
+        )
+        return {"ok": True, "type": "kpi", "status": "UNAVAILABLE", "message": _KPI_UNAVAILABLE_MSG}
+
+    try:
+        data = res.json()
+    except Exception:
+        print(f"[{_now_vn_str()}] << KPIs API trả phản hồi không phải JSON.", flush=True)
+        return {"ok": True, "type": "kpi", "status": "UNAVAILABLE", "message": _KPI_UNAVAILABLE_MSG}
+
+    if not isinstance(data, dict) or data.get("type") != "kpi" or not data.get("status"):
+        return {"ok": True, "type": "kpi", "status": "UNAVAILABLE", "message": _KPI_UNAVAILABLE_MSG}
+
+    return data
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
@@ -131,6 +210,11 @@ def main() -> int:
     active_poll_sec = max(1.0, float(os.environ.get("NESTSU_ACTIVE_POLL_SEC", "2.0") or "2.0"))
     idle_poll_sec = max(2.0, float(os.environ.get("NESTSU_IDLE_POLL_SEC", "4.0") or "4.0"))
     night_poll_sec = max(5.0, float(os.environ.get("NESTSU_NIGHT_POLL_SEC", "15.0") or "15.0"))
+    kpi_api_url = (
+        os.environ.get("NESTSU_KPI_API_URL") or "http://127.0.0.1:5000/api/internal/nestsu/kpi"
+    ).strip()
+    kpi_secret = (os.environ.get("NESTSU_KPI_SECRET") or "").strip()
+    kpi_timeout = max(5.0, float(os.environ.get("NESTSU_KPI_TIMEOUT_SEC", "45") or "45"))
 
     if not gas_url:
         print("[LỖI] Không tìm thấy NESTSU_GAS_URL. Hãy cấu hình trong file .env.", flush=True)
@@ -167,6 +251,8 @@ def main() -> int:
     print(f"  Sheet trung gian: 1rpRloJZkKHCkagAp38eOFrVmk_zwBTNCgfUVuM7IfwU (GID 0)", flush=True)
     print(f"  Nhịp poll: {active_poll_sec}s (active) / {idle_poll_sec}s (idle) / {night_poll_sec}s (22h-07h)", flush=True)
     print(f"  Chrome headless: {headless}  |  Nhấn Ctrl + C để dừng", flush=True)
+    kpi_state = "đã cấu hình secret" if kpi_secret else "CHƯA cấu hình NESTSU_KPI_SECRET"
+    print(f"  KPIs nội bộ: {kpi_api_url} ({kpi_state})", flush=True)
     print("=" * 66, flush=True)
 
     last_job_ts = 0.0
@@ -227,20 +313,72 @@ def main() -> int:
                 err_msg = ""
 
                 try:
-                    data = worker.lookup(query)
-                    elapsed_ms = int((time.time() - started) * 1000)
-                    result_payload = {"ok": True, **data, "elapsed_ms": elapsed_ms}
-                    print(
-                        f"[{_now_vn_str()}] << Hoàn thành {job_id} ({elapsed_ms / 1000:.1f}s)",
-                        flush=True,
-                    )
+                    if kind.lower() == "kpi":
+                        kpi_data = _lookup_kpi_internal(
+                            session,
+                            kpi_api_url,
+                            kpi_secret,
+                            job,
+                            timeout=kpi_timeout,
+                        )
+                        elapsed_ms = int((time.time() - started) * 1000)
+                        result_payload = {**kpi_data, "ok": True, "type": "kpi", "elapsed_ms": elapsed_ms}
+                        print(
+                            f"[{_now_vn_str()}] << Hoàn thành KPIs {job_id} [{kpi_data.get('status')}] ({elapsed_ms / 1000:.1f}s)",
+                            flush=True,
+                        )
+                    elif kind.lower() == "bill":
+                        bill_data = worker.lookup(query)
+                        elapsed_ms = int((time.time() - started) * 1000)
+                        result_payload = {**bill_data, "ok": True, "type": "bill", "elapsed_ms": elapsed_ms}
+                        print(
+                            f"[{_now_vn_str()}] << Hoàn thành cước {job_id} [{bill_data.get('status')}] ({elapsed_ms / 1000:.1f}s)",
+                            flush=True,
+                        )
+                    else:
+                        data = worker.lookup(query)
+                        elapsed_ms = int((time.time() - started) * 1000)
+                        result_payload = {"ok": True, **data, "elapsed_ms": elapsed_ms}
+                        print(
+                            f"[{_now_vn_str()}] << Hoàn thành {job_id} ({elapsed_ms / 1000:.1f}s)",
+                            flush=True,
+                        )
                 except LookupError_ as exc:
-                    status_out = "ERROR"
-                    err_msg = str(exc)
-                    print(f"[{_now_vn_str()}] << Không có kết quả {job_id}: {err_msg}", flush=True)
+                    if kind.lower() == "bill":
+                        shd_only = query.split(":", 1)[1].upper() if ":" in query else query.upper()
+                        # Ẩn toàn bộ chi tiết kỹ thuật/Inside khỏi UI; chỉ log ở console worker
+                        result_payload = {
+                            "ok": True,
+                            "type": "bill",
+                            "status": "UNAVAILABLE",
+                            "query": shd_only,
+                            "message": _BILL_UNAVAILABLE_MSG,
+                        }
+                        print(f"[{_now_vn_str()}] << Cước lỗi {job_id}: {exc}", flush=True)
+                    else:
+                        status_out = "ERROR"
+                        err_msg = str(exc)
+                        print(f"[{_now_vn_str()}] << Không có kết quả {job_id}: {err_msg}", flush=True)
                 except Exception as exc:
-                    status_out = "ERROR"
-                    err_msg = f"Lỗi tra cứu Inside trên PC: {exc}"
+                    if kind.lower() == "kpi":
+                        result_payload = {
+                            "ok": True,
+                            "type": "kpi",
+                            "status": "UNAVAILABLE",
+                            "message": _KPI_UNAVAILABLE_MSG,
+                        }
+                    elif kind.lower() == "bill":
+                        shd_only = query.split(":", 1)[1].upper() if ":" in query else query.upper()
+                        result_payload = {
+                            "ok": True,
+                            "type": "bill",
+                            "status": "UNAVAILABLE",
+                            "query": shd_only,
+                            "message": _BILL_UNAVAILABLE_MSG,
+                        }
+                    else:
+                        status_out = "ERROR"
+                        err_msg = "NestSu tạm thời gặp sự cố khi tra cứu, bạn vui lòng thử lại sau ít phút nhé!"
                     print(f"[{_now_vn_str()}] << LỖI {job_id}: {exc}", flush=True)
 
                 try:
