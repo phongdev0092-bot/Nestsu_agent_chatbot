@@ -205,6 +205,39 @@ const NESTSU_AU = {
   MAX_SMALL_STREETS: 120
 };
 
+// Sheet Hỗ trợ triển khai (TUYỆT ĐỐI không đọc/trả cột A = ID trong API danh sách)
+const DEPLOY_SUPPORT = {
+  SHEET_ID: '1XIkHDecRAsL5fq4ZtRDkyQiiDh0vDXz6mk607P_T1Qo',
+  GID: 1128124142,
+  HEADER_ROW: 1,
+  START_COL: 2, // Bắt đầu từ cột B (bỏ qua cột A = ID nội bộ)
+  MIN_LAST_COL: 11, // B..K = 10 cột dữ liệu
+  CACHE_KEY: 'DEPLOY_SUPPORT_V2',
+  CACHE_TTL_SEC: 120,
+  MAX_CACHE_BYTES: 90000,
+  STAFF_CACHE_KEY: 'DEPLOY_SUPPORT_STAFF_V1',
+  STAFF_CACHE_TTL_SEC: 300,
+  DEFAULT_TYPES: [
+    'Triển Khai Mới',
+    'Chuyển Địa Điểm',
+    'Khôi Phục Dịch Vụ',
+    'Nâng Cấp Dịch Vụ Gia Tăng',
+    'Swap',
+    'Swap Box Only',
+    'Gsafe'
+  ],
+  DON_GIA: {
+    MAC_DINH: 80000,
+    AP: 45000,
+    BOX_NOBOX: 60000,
+    CAMERA: 80000,
+    SWAP_MAC_DINH: 70000,
+    SWAP_UNIT: 40000,
+    GSAFE_MAC_DINH: 140000
+  },
+  CDD_NOTICE: 'Thông tin đến CBQL Hợp Đồng Này Để Tính Lương Tay Camera/AP'
+};
+
 // Sheet Lịch trực / Off theo Block
 const LICHTRUC = {
   SHEET_ID: '1qd8O1bqbtHmbPUO_HhZv07YS9c27bo1QMWh4yvmQr2U',
@@ -303,6 +336,9 @@ function handleJsonApi_(req) {
     case 'nestsuAuByShd':          res = apiNestsuAuByShd(req.token, req.shd, req.email); break;
     case 'nestsuAuSummary':        res = apiNestsuAuSummary(req.token, req.target, req.forceRefresh, req.email); break;
     case 'nestsuAuStreets':        res = apiNestsuAuStreets(req.token, req.target, req.includeSmall, req.streetQuery, req.forceRefresh, req.email); break;
+    // API Hỗ trợ triển khai (nhập trực tiếp + lịch sử, ẩn hoàn toàn cột ID)
+    case 'deploySupportList':      res = apiDeploySupportList(req.token, req.forceRefresh, req.email); break;
+    case 'deploySupportSubmit':    res = apiDeploySupportSubmit(req.token, req, req.email); break;
     default:                 res = { ok: false, msg: 'Action không hợp lệ: ' + action };
   }
   return jsonOut_(res);
@@ -4394,5 +4430,599 @@ function apiNestsuAuStreets(token, rawTarget, includeSmall, rawStreetQuery, forc
     return base;
   } catch (e) {
     return serverError_(e);
+  }
+}
+
+/* ===================== BÁO CÁO GIAO DỊCH - HỖ TRỢ TRIỂN KHAI ===================== */
+/* Sheet nguồn: DEPLOY_SUPPORT (GID 1128124142).                                      */
+/* LƯU Ý BẢO MẬT: Cột A (ID) là cột hệ thống nội bộ — KHÔNG đọc, KHÔNG trả ra API.    */
+
+function dsPad2_(n) {
+  return n < 10 ? '0' + n : String(n);
+}
+
+function dsParseNumber_(raw) {
+  if (typeof raw === 'number') return isFinite(raw) ? raw : 0;
+  if (raw === null || raw === undefined || raw === '') return 0;
+  let s = String(raw).trim().replace(/[₫đ\s]/gi, '').replace(/vnd/gi, '');
+  if (!s) return 0;
+  if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) {
+    s = s.replace(/\./g, '');
+  } else if (/^-?\d{1,3}(,\d{3})+$/.test(s)) {
+    s = s.replace(/,/g, '');
+  } else if (s.indexOf('.') >= 0 && s.indexOf(',') >= 0) {
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+      s = s.replace(/\./g, '').replace(',', '.');
+    } else {
+      s = s.replace(/,/g, '');
+    }
+  } else if (s.indexOf(',') >= 0) {
+    s = s.replace(',', '.');
+  }
+  const n = Number(s);
+  return isFinite(n) ? n : 0;
+}
+
+function dsBuildVnDateResult_(y, m, d, hh, mm, ss) {
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const check = new Date(Date.UTC(y, m - 1, d));
+  if (
+    check.getUTCFullYear() !== y ||
+    check.getUTCMonth() !== m - 1 ||
+    check.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  const h = isFinite(hh) ? hh : 0;
+  const mi = isFinite(mm) ? mm : 0;
+  const se = isFinite(ss) ? ss : 0;
+  const ts = Date.UTC(y, m - 1, d, h, mi, se) - 7 * 3600 * 1000;
+  return {
+    display: dsPad2_(d) + '/' + dsPad2_(m) + '/' + String(y),
+    iso: String(y) + '-' + dsPad2_(m) + '-' + dsPad2_(d),
+    ts: ts
+  };
+}
+
+function dsFormatDateObjVn_(dt) {
+  if (Object.prototype.toString.call(dt) !== '[object Date]' || isNaN(dt.getTime())) return null;
+  if (typeof Utilities !== 'undefined' && Utilities && typeof Utilities.formatDate === 'function') {
+    try {
+      const tz = 'Asia/Ho_Chi_Minh';
+      return {
+        display: Utilities.formatDate(dt, tz, 'dd/MM/yyyy'),
+        iso: Utilities.formatDate(dt, tz, 'yyyy-MM-dd'),
+        ts: dt.getTime()
+      };
+    } catch (e) {}
+  }
+  const vn = new Date(dt.getTime() + 7 * 3600 * 1000);
+  const y = vn.getUTCFullYear();
+  const m = vn.getUTCMonth() + 1;
+  const d = vn.getUTCDate();
+  return {
+    display: dsPad2_(d) + '/' + dsPad2_(m) + '/' + String(y),
+    iso: String(y) + '-' + dsPad2_(m) + '-' + dsPad2_(d),
+    ts: dt.getTime()
+  };
+}
+
+function dsParseDate_(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (Object.prototype.toString.call(raw) === '[object Date]') return dsFormatDateObjVn_(raw);
+  const s = auCleanText_(raw);
+  if (!s) return null;
+
+  // dd/MM/yyyy hoặc dd-MM-yyyy hoặc dd.MM.yyyy (có thể kèm HH:mm[:ss])
+  let m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})(?:[,\s]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+  if (m) {
+    return dsBuildVnDateResult_(
+      Number(m[3]), Number(m[2]), Number(m[1]),
+      m[4] ? Number(m[4]) : 0, m[5] ? Number(m[5]) : 0, m[6] ? Number(m[6]) : 0
+    );
+  }
+
+  // yyyy-MM-dd hoặc yyyy/MM/dd không kèm múi giờ
+  m = s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})(?:[\s]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+  if (m) {
+    return dsBuildVnDateResult_(
+      Number(m[1]), Number(m[2]), Number(m[3]),
+      m[4] ? Number(m[4]) : 0, m[5] ? Number(m[5]) : 0, m[6] ? Number(m[6]) : 0
+    );
+  }
+
+  const parsed = parseDate_(s);
+  return parsed ? dsFormatDateObjVn_(parsed) : null;
+}
+
+function dsResolveColumnMap_(headerRowFromColB) {
+  const folded = (headerRowFromColB || []).map(function (h) { return auFoldVi_(h); });
+  const findCol = function (aliases, fallbackIdx) {
+    for (let i = 0; i < aliases.length; i++) {
+      const target = auFoldVi_(aliases[i]);
+      for (let j = 0; j < folded.length; j++) {
+        if (folded[j] === 'id') continue; // Luôn bỏ qua cột ID nếu có
+        if (folded[j] === target) return j;
+      }
+    }
+    return (fallbackIdx < folded.length && folded[fallbackIdx] === 'id') ? -1 : fallbackIdx;
+  };
+  return {
+    soHopDong: findCol(['Số Hợp Đồng', 'So Hop Dong', 'SHD'], 0),
+    loaiGiaoDich: findCol(['Loại Giao Dịch', 'Loai Giao Dich'], 1),
+    nhanSuDong: findCol(['Nhân Sự Đóng', 'Nhan Su Dong', 'Account Đóng', 'Account Dong'], 2),
+    nhanSuHoTro: findCol(['Nhân Sự Hỗ Trợ', 'Nhan Su Ho Tro'], 3),
+    soLuongAp: findCol(['Số Lượng Ap', 'So Luong Ap', 'SL Ap'], 4),
+    soLuongBox: findCol(['Số Lượng Box', 'So Luong Box', 'SL Box'], 5),
+    soLuongNoBox: findCol(['Số Lượng NoBox', 'So Luong NoBox', 'SL NoBox'], 6),
+    soLuongCamera: findCol(['Số Lượng Camera', 'So Luong Camera', 'SL Camera'], 7),
+    thanhTien: findCol(['Thành Tiền', 'Thanh Tien'], 8),
+    ngayCapNhat: findCol(['Ngày Cập Nhật', 'Ngay Cap Nhat'], 9)
+  };
+}
+
+function dsReadCell_(row, idx) {
+  if (idx === undefined || idx < 0 || idx >= row.length) return '';
+  return row[idx];
+}
+
+function dsSortTextVi_(a, b) {
+  try {
+    return String(a).localeCompare(String(b), 'vi', { sensitivity: 'base' });
+  } catch (e) {
+    const la = String(a).toLowerCase();
+    const lb = String(b).toLowerCase();
+    return la < lb ? -1 : (la > lb ? 1 : 0);
+  }
+}
+
+function dsCanonicalType_(raw) {
+  const clean = auCleanText_(raw);
+  if (!clean) return '';
+  const target = clean.toLowerCase();
+  for (let i = 0; i < DEPLOY_SUPPORT.DEFAULT_TYPES.length; i++) {
+    if (DEPLOY_SUPPORT.DEFAULT_TYPES[i].toLowerCase() === target) {
+      return DEPLOY_SUPPORT.DEFAULT_TYPES[i];
+    }
+  }
+  return clean;
+}
+
+function dsVisibleQtyFields_(loai) {
+  const key = dsCanonicalType_(loai);
+  if (key === 'Swap') return { ap: true, box: true, nobox: false, cam: false };
+  if (key === 'Swap Box Only' || key === 'Gsafe') return { ap: false, box: false, nobox: false, cam: false };
+  return { ap: true, box: true, nobox: true, cam: true };
+}
+
+function dsClampQty_(raw) {
+  const n = Math.round(Number(raw) || 0);
+  if (!isFinite(n) || n < 0) return 0;
+  return n > 999 ? 999 : n;
+}
+
+function dsCalcAmount_(loaiRaw, apRaw, boxRaw, noboxRaw, camRaw) {
+  const loai = dsCanonicalType_(loaiRaw);
+  const vis = dsVisibleQtyFields_(loai);
+  const ap = vis.ap ? dsClampQty_(apRaw) : 0;
+  const box = vis.box ? dsClampQty_(boxRaw) : 0;
+  const nobox = vis.nobox ? dsClampQty_(noboxRaw) : 0;
+  const cam = vis.cam ? dsClampQty_(camRaw) : 0;
+  const P = DEPLOY_SUPPORT.DON_GIA;
+
+  const apAmt = ap * P.AP;
+  const boxAmt = (box + nobox) * P.BOX_NOBOX;
+  const camAmt = cam * P.CAMERA;
+
+  let total = 0;
+  let notice = '';
+  if (loai === 'Triển Khai Mới' || loai === 'Khôi Phục Dịch Vụ') {
+    total = P.MAC_DINH + apAmt + boxAmt + camAmt;
+  } else if (loai === 'Chuyển Địa Điểm') {
+    total = P.MAC_DINH + boxAmt;
+    if (ap > 0 || cam > 0) notice = DEPLOY_SUPPORT.CDD_NOTICE;
+  } else if (loai === 'Swap') {
+    total = P.SWAP_MAC_DINH + ap * P.SWAP_UNIT + box * P.SWAP_UNIT;
+  } else if (loai === 'Swap Box Only') {
+    total = P.SWAP_MAC_DINH;
+  } else if (loai === 'Gsafe') {
+    total = P.GSAFE_MAC_DINH;
+  } else {
+    total = apAmt + boxAmt + camAmt;
+  }
+
+  return {
+    loai: loai,
+    ap: ap,
+    box: box,
+    nobox: nobox,
+    cam: cam,
+    total: total,
+    notice: notice
+  };
+}
+
+function dsMergeTypes_(typeMap) {
+  const seen = {};
+  const out = [];
+  for (let i = 0; i < DEPLOY_SUPPORT.DEFAULT_TYPES.length; i++) {
+    const t = DEPLOY_SUPPORT.DEFAULT_TYPES[i];
+    seen[t.toLowerCase()] = true;
+    out.push(t);
+  }
+  const extras = [];
+  const keys = Object.keys(typeMap || {});
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (!seen[k]) extras.push(typeMap[k]);
+  }
+  extras.sort(dsSortTextVi_);
+  return out.concat(extras);
+}
+
+/**
+ * Lấy danh sách nhân sự đang hoạt động (Inside Account - cột G) từ sheet nhân sự hiện tại.
+ */
+function dsGetActiveStaffDirectory_(skipCache) {
+  try {
+    const cache = CacheService.getScriptCache();
+    if (!skipCache) {
+      const hit = cache.get(DEPLOY_SUPPORT.STAFF_CACHE_KEY);
+      if (hit) {
+        const parsed = JSON.parse(hit);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    }
+    const sh = getDataSheet_();
+    const headerRow = CONFIG.HEADER_ROW;
+    const count = sh.getLastRow() - headerRow;
+    if (count <= 0) return [];
+    const width = Math.max(MANUAL.COL_PARTNER, MANUAL.COL_BLOCK, CONFIG.COL_NAME, MANUAL.COL_STAFF, MANUAL.COL_STATUS);
+    const vals = sh.getRange(headerRow + 1, 1, count, width).getDisplayValues();
+    const seen = {};
+    const list = [];
+    for (let i = 0; i < vals.length; i++) {
+      const r = vals[i];
+      const status = auCleanText_(r[MANUAL.COL_STATUS - 1]).toLowerCase();
+      if (status !== MANUAL.STATUS_ACTIVE) continue;
+      const inside = auCleanText_(r[MANUAL.COL_STAFF - 1]).replace(/\s+/g, '').toUpperCase();
+      if (!inside) continue;
+      const key = inside.toLowerCase();
+      if (seen[key]) continue;
+      seen[key] = true;
+      list.push({
+        inside: inside,
+        name: auCleanText_(r[CONFIG.COL_NAME - 1]),
+        block: auCleanText_(r[MANUAL.COL_BLOCK - 1]),
+        partner: auCleanText_(r[MANUAL.COL_PARTNER - 1])
+      });
+    }
+    list.sort(function (a, b) { return dsSortTextVi_(a.inside, b.inside); });
+    try {
+      const raw = JSON.stringify(list);
+      if (auByteLength_(raw) <= DEPLOY_SUPPORT.MAX_CACHE_BYTES) {
+        cache.put(DEPLOY_SUPPORT.STAFF_CACHE_KEY, raw, DEPLOY_SUPPORT.STAFF_CACHE_TTL_SEC);
+      }
+    } catch (e) {}
+    return list;
+  } catch (e) {
+    return [];
+  }
+}
+
+function dsSanitizePlainField_(raw, maxLen) {
+  const clean = auCleanText_(raw);
+  if (!clean) return '';
+  if (/^[=+\-@\t\r]/.test(clean)) return '';
+  return maxLen && clean.length > maxLen ? clean.slice(0, maxLen) : clean;
+}
+
+/**
+ * Lấy danh sách giao dịch Hỗ trợ triển khai (đọc từ cột B trở đi, TUYỆT ĐỐI ẩn cột A = ID).
+ */
+function apiDeploySupportList(token, forceRefresh, emailHint) {
+  try {
+    const sess = requireSession_(token, emailHint);
+    if (!sess) {
+      return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    }
+
+    const skipCache = forceRefresh === true || String(forceRefresh || '') === '1' || String(forceRefresh || '').toLowerCase() === 'true';
+    const activeStaff = dsGetActiveStaffDirectory_(skipCache);
+    const cache = CacheService.getScriptCache();
+    if (!skipCache) {
+      try {
+        const cached = cache.get(DEPLOY_SUPPORT.CACHE_KEY);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (parsed && parsed.ok === true && Array.isArray(parsed.rows)) {
+            parsed.activeStaff = activeStaff;
+            parsed.cached = true;
+            return parsed;
+          }
+        }
+      } catch (e) {}
+    }
+
+    const sh = getSheetByGidRequired_(DEPLOY_SUPPORT.SHEET_ID, DEPLOY_SUPPORT.GID, 'Hỗ trợ triển khai');
+    const lastRow = sh.getLastRow();
+    const lastCol = Math.max(sh.getLastColumn(), DEPLOY_SUPPORT.MIN_LAST_COL);
+    const readCols = Math.max(10, lastCol - DEPLOY_SUPPORT.START_COL + 1);
+    const updatedAt = fmtNowVn_();
+
+    if (lastRow <= DEPLOY_SUPPORT.HEADER_ROW) {
+      if (skipCache) {
+        try { cache.remove(DEPLOY_SUPPORT.CACHE_KEY); } catch (e) {}
+      }
+      return {
+        ok: true,
+        rows: [],
+        staffList: [],
+        helperList: [],
+        activeStaff: activeStaff,
+        typeList: DEPLOY_SUPPORT.DEFAULT_TYPES.slice(),
+        updatedAt: updatedAt,
+        cached: false
+      };
+    }
+
+    const headerRow = sh.getRange(DEPLOY_SUPPORT.HEADER_ROW, DEPLOY_SUPPORT.START_COL, 1, readCols).getDisplayValues()[0];
+    const colMap = dsResolveColumnMap_(headerRow);
+    const values = sh.getRange(
+      DEPLOY_SUPPORT.HEADER_ROW + 1,
+      DEPLOY_SUPPORT.START_COL,
+      lastRow - DEPLOY_SUPPORT.HEADER_ROW,
+      readCols
+    ).getValues();
+
+    const staffMap = {};  // Nhân Sự Đóng (Account Đóng)
+    const helperMap = {}; // Nhân Sự Hỗ Trợ
+    const typeMap = {};
+    const indexedRows = [];
+
+    for (let i = 0; i < values.length; i++) {
+      const r = values[i];
+      const soHopDong = auCleanText_(dsReadCell_(r, colMap.soHopDong));
+      if (!soHopDong) continue;
+
+      const loaiGiaoDich = dsCanonicalType_(dsReadCell_(r, colMap.loaiGiaoDich));
+      const nhanSuDong = auCleanText_(dsReadCell_(r, colMap.nhanSuDong));
+      const nhanSuHoTro = auCleanText_(dsReadCell_(r, colMap.nhanSuHoTro));
+      const soLuongAp = dsParseNumber_(dsReadCell_(r, colMap.soLuongAp));
+      const soLuongBox = dsParseNumber_(dsReadCell_(r, colMap.soLuongBox));
+      const soLuongNoBox = dsParseNumber_(dsReadCell_(r, colMap.soLuongNoBox));
+      const soLuongCamera = dsParseNumber_(dsReadCell_(r, colMap.soLuongCamera));
+      const thanhTien = dsParseNumber_(dsReadCell_(r, colMap.thanhTien));
+      const dateInfo = dsParseDate_(dsReadCell_(r, colMap.ngayCapNhat));
+
+      if (nhanSuDong) {
+        const sKey = nhanSuDong.replace(/\s+/g, '').toLowerCase();
+        if (!staffMap[sKey]) staffMap[sKey] = nhanSuDong;
+      }
+      if (nhanSuHoTro) {
+        const hKey = nhanSuHoTro.replace(/\s+/g, '').toLowerCase();
+        if (!helperMap[hKey]) helperMap[hKey] = nhanSuHoTro;
+      }
+      if (loaiGiaoDich) {
+        const tKey = loaiGiaoDich.toLowerCase();
+        if (!typeMap[tKey]) typeMap[tKey] = loaiGiaoDich;
+      }
+
+      indexedRows.push({
+        idx: i,
+        item: {
+          soHopDong: soHopDong,
+          loaiGiaoDich: loaiGiaoDich,
+          nhanSuDong: nhanSuDong,
+          nhanSuHoTro: nhanSuHoTro,
+          soLuongAp: soLuongAp,
+          soLuongBox: soLuongBox,
+          soLuongNoBox: soLuongNoBox,
+          soLuongCamera: soLuongCamera,
+          thanhTien: thanhTien,
+          ngayCapNhat: dateInfo ? dateInfo.display : '',
+          ngayCapNhatIso: dateInfo ? dateInfo.iso : '',
+          ngayCapNhatTs: dateInfo ? dateInfo.ts : null
+        }
+      });
+    }
+
+    // Sắp xếp mới nhất lên đầu; cùng ngày/timestamp ưu tiên dòng ghi sau
+    indexedRows.sort(function (a, b) {
+      const ta = a.item.ngayCapNhatTs !== null ? a.item.ngayCapNhatTs : -1;
+      const tb = b.item.ngayCapNhatTs !== null ? b.item.ngayCapNhatTs : -1;
+      if (tb !== ta) return tb - ta;
+      return b.idx - a.idx;
+    });
+
+    const rows = indexedRows.map(function (entry) { return entry.item; });
+    const staffList = Object.keys(staffMap).map(function (k) { return staffMap[k]; }).sort(dsSortTextVi_);
+    const helperList = Object.keys(helperMap).map(function (k) { return helperMap[k]; }).sort(dsSortTextVi_);
+    const typeList = dsMergeTypes_(typeMap);
+
+    const cachePayload = {
+      ok: true,
+      rows: rows,
+      staffList: staffList,
+      helperList: helperList,
+      typeList: typeList,
+      updatedAt: updatedAt,
+      cached: false
+    };
+
+    try {
+      const rawJson = JSON.stringify(cachePayload);
+      if (auByteLength_(rawJson) <= DEPLOY_SUPPORT.MAX_CACHE_BYTES) {
+        cache.put(DEPLOY_SUPPORT.CACHE_KEY, rawJson, DEPLOY_SUPPORT.CACHE_TTL_SEC);
+      } else {
+        cache.remove(DEPLOY_SUPPORT.CACHE_KEY);
+      }
+    } catch (e) {}
+
+    cachePayload.activeStaff = activeStaff;
+    return cachePayload;
+  } catch (e) {
+    const rawMsg = String(e && e.message ? e.message : e);
+    if (/permission|access|quyền/i.test(rawMsg)) {
+      console.error(e);
+      return {
+        ok: false,
+        msg: 'Chưa có quyền đọc sheet Hỗ trợ triển khai. Vui lòng cấp quyền cho tài khoản chạy Apps Script.'
+      };
+    }
+    return serverError_(e);
+  }
+}
+
+/**
+ * Ghi nhận giao dịch Hỗ trợ triển khai mới trực tiếp vào Sheet (GID 1128124142).
+ * Cột A (ID) được tự tăng hoàn toàn phía server và KHÔNG trả ra client.
+ */
+function apiDeploySupportSubmit(token, req, emailHint) {
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    const sess = requireSession_(token, emailHint);
+    if (!sess) {
+      return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    }
+
+    req = req || {};
+    const soHopDong = dsSanitizePlainField_(req.soHopDong, 40).replace(/\s+/g, '').toUpperCase();
+    if (!soHopDong || soHopDong.length < 3) {
+      return { ok: false, msg: 'Vui lòng nhập Số Hợp Đồng hợp lệ.' };
+    }
+
+    const loaiRaw = dsSanitizePlainField_(req.loaiGiaoDich, 80);
+    if (!loaiRaw) {
+      return { ok: false, msg: 'Vui lòng chọn Loại Giao Dịch.' };
+    }
+
+    const nhanSuDong = dsSanitizePlainField_(req.nhanSuDong, 60).replace(/\s+/g, '').toUpperCase();
+    if (!nhanSuDong) {
+      return { ok: false, msg: 'Vui lòng chọn Nhân Sự Đóng (Inside Account).' };
+    }
+
+    const profileInside = sess.emp && sess.emp.profile
+      ? dsSanitizePlainField_(sess.emp.profile.inside, 60).replace(/\s+/g, '').toUpperCase()
+      : '';
+    const requestedHelper = dsSanitizePlainField_(req.nhanSuHoTro, 60).replace(/\s+/g, '').toUpperCase();
+    const nhanSuHoTro = requestedHelper || profileInside;
+    if (!nhanSuHoTro) {
+      return { ok: false, msg: 'Vui lòng chọn Nhân Sự Hỗ Trợ (Inside Account).' };
+    }
+
+    const calc = dsCalcAmount_(
+      loaiRaw,
+      req.soLuongAp,
+      req.soLuongBox,
+      req.soLuongNoBox,
+      req.soLuongCamera
+    );
+
+    locked = lock.tryLock(15000);
+    if (!locked) {
+      return { ok: false, msg: 'Hệ thống đang bận lưu dữ liệu khác, vui lòng thử lại sau vài giây.' };
+    }
+
+    const sh = getSheetByGidRequired_(DEPLOY_SUPPORT.SHEET_ID, DEPLOY_SUPPORT.GID, 'Hỗ trợ triển khai');
+    const lastRow = sh.getLastRow();
+    const lastCol = Math.max(sh.getLastColumn(), DEPLOY_SUPPORT.MIN_LAST_COL);
+    const readCols = Math.max(10, lastCol - DEPLOY_SUPPORT.START_COL + 1);
+    const headerRow = sh.getRange(DEPLOY_SUPPORT.HEADER_ROW, DEPLOY_SUPPORT.START_COL, 1, readCols).getDisplayValues()[0];
+    const colMap = dsResolveColumnMap_(headerRow);
+
+    // Tính ID tự tăng (cột A) chỉ ở phía server
+    let maxId = 0;
+    if (lastRow > DEPLOY_SUPPORT.HEADER_ROW) {
+      const idVals = sh.getRange(DEPLOY_SUPPORT.HEADER_ROW + 1, 1, lastRow - DEPLOY_SUPPORT.HEADER_ROW, 1).getValues();
+      for (let i = 0; i < idVals.length; i++) {
+        const v = Number(idVals[i][0]);
+        if (isFinite(v) && v > maxId) maxId = Math.floor(v);
+      }
+    }
+    const nextId = maxId + 1;
+
+    const nowDate = new Date();
+    const dateInfo = dsFormatDateObjVn_(nowDate);
+    const targetRow = Math.max(DEPLOY_SUPPORT.HEADER_ROW + 1, lastRow + 1);
+    const totalCols = Math.max(lastCol, DEPLOY_SUPPORT.MIN_LAST_COL);
+    if (targetRow > sh.getMaxRows()) {
+      sh.insertRowsAfter(sh.getMaxRows(), targetRow - sh.getMaxRows());
+    }
+
+    const rowArr = new Array(totalCols);
+    for (let i = 0; i < totalCols; i++) rowArr[i] = '';
+    rowArr[0] = nextId;
+    const put = function (colIdxFromB, val) {
+      if (colIdxFromB === undefined || colIdxFromB < 0) return;
+      const absIdx = (DEPLOY_SUPPORT.START_COL - 1) + colIdxFromB;
+      if (absIdx >= 1 && absIdx < totalCols) rowArr[absIdx] = val;
+    };
+    put(colMap.soHopDong, soHopDong);
+    put(colMap.loaiGiaoDich, calc.loai);
+    put(colMap.nhanSuDong, nhanSuDong);
+    put(colMap.nhanSuHoTro, nhanSuHoTro);
+    put(colMap.soLuongAp, calc.ap);
+    put(colMap.soLuongBox, calc.box);
+    put(colMap.soLuongNoBox, calc.nobox);
+    put(colMap.soLuongCamera, calc.cam);
+    put(colMap.thanhTien, calc.total);
+    put(colMap.ngayCapNhat, nowDate);
+
+    const writeRange = sh.getRange(targetRow, 1, 1, totalCols);
+    writeRange.setValues([rowArr]);
+    try {
+      const fmtNum = function (colIdxFromB) {
+        if (colIdxFromB !== undefined && colIdxFromB >= 0) {
+          sh.getRange(targetRow, DEPLOY_SUPPORT.START_COL + colIdxFromB).setNumberFormat('0');
+        }
+      };
+      sh.getRange(targetRow, 1).setNumberFormat('0');
+      fmtNum(colMap.soLuongAp);
+      fmtNum(colMap.soLuongBox);
+      fmtNum(colMap.soLuongNoBox);
+      fmtNum(colMap.soLuongCamera);
+      fmtNum(colMap.thanhTien);
+      if (colMap.ngayCapNhat !== undefined && colMap.ngayCapNhat >= 0) {
+        sh.getRange(targetRow, DEPLOY_SUPPORT.START_COL + colMap.ngayCapNhat).setNumberFormat('dd/MM/yyyy HH:mm:ss');
+      }
+    } catch (fmtErr) {}
+
+    SpreadsheetApp.flush();
+    try { CacheService.getScriptCache().remove(DEPLOY_SUPPORT.CACHE_KEY); } catch (e) {}
+
+    return {
+      ok: true,
+      msg: 'Đã lưu giao dịch thành công!',
+      thanhTien: calc.total,
+      notice: calc.notice,
+      row: {
+        soHopDong: soHopDong,
+        loaiGiaoDich: calc.loai,
+        nhanSuDong: nhanSuDong,
+        nhanSuHoTro: nhanSuHoTro,
+        soLuongAp: calc.ap,
+        soLuongBox: calc.box,
+        soLuongNoBox: calc.nobox,
+        soLuongCamera: calc.cam,
+        thanhTien: calc.total,
+        ngayCapNhat: dateInfo ? dateInfo.display : '',
+        ngayCapNhatIso: dateInfo ? dateInfo.iso : '',
+        ngayCapNhatTs: dateInfo ? dateInfo.ts : nowDate.getTime()
+      }
+    };
+  } catch (e) {
+    const rawMsg = String(e && e.message ? e.message : e);
+    if (/permission|access|quyền|read-only|protected/i.test(rawMsg)) {
+      console.error(e);
+      return {
+        ok: false,
+        msg: 'Chưa có quyền ghi (Editor) vào sheet Hỗ trợ triển khai. Vui lòng cấp quyền Chỉnh sửa cho tài khoản chạy Apps Script.'
+      };
+    }
+    return serverError_(e);
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
   }
 }

@@ -55,6 +55,13 @@ export interface StaffOption {
   block: string;
 }
 
+export interface ActiveInsideStaff {
+  inside: string;
+  name: string;
+  block: string;
+  partner: string;
+}
+
 export interface ScheduleMemberRow {
   mail: string;
   hoTen: string;
@@ -201,6 +208,36 @@ export async function fetchActiveStaffList(): Promise<StaffOption[]> {
     }
     return Array.from(map.values()).sort((a, b) =>
       a.name.localeCompare(b.name, 'vi')
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Lấy danh sách Inside Account (cột G) của toàn bộ nhân sự đang Active kèm Họ tên & Block
+ */
+export async function fetchActiveInsideStaffList(): Promise<ActiveInsideStaff[]> {
+  try {
+    const rows = await fetchEmployeeSheetRows();
+    const map = new Map<string, ActiveInsideStaff>();
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i];
+      const status = String(r[12] || '').trim().toLowerCase();
+      if (status !== 'active') continue;
+      const inside = String(r[6] || '').replace(/\s+/g, '').trim().toUpperCase();
+      if (!inside) continue;
+      const key = inside.toLowerCase();
+      if (map.has(key)) continue;
+      map.set(key, {
+        inside,
+        name: String(r[4] || '').trim(),
+        block: String(r[3] || '').trim(),
+        partner: String(r[2] || '').trim(),
+      });
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      a.inside.localeCompare(b.inside, 'vi')
     );
   } catch {
     return [];

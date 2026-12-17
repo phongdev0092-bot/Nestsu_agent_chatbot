@@ -105,6 +105,10 @@ export const CONFIG = {
   GIAO_VIEC_GID: 144919615,
   THONG_BAO_GID: 1123737105,
 
+  // Cấu hình Hỗ trợ triển khai (nhập trực tiếp & đọc qua Apps Script, ẩn cột ID)
+  DEPLOY_SUPPORT_SHEET_ID: '1XIkHDecRAsL5fq4ZtRDkyQiiDh0vDXz6mk607P_T1Qo',
+  DEPLOY_SUPPORT_GID: 1128124142,
+
   // Cấu hình Chatbot NESTSU — Bảng trung gian Google Sheet (Vercel <-> PC Inside Worker)
   NESTSU_QUEUE_SHEET_ID: '1rpRloJZkKHCkagAp38eOFrVmk_zwBTNCgfUVuM7IfwU',
   NESTSU_QUEUE_GID: 0,

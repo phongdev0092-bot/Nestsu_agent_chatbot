@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
+import { Wrench } from 'lucide-react-native';
 import {
   Ionicons,
   Zap,
@@ -51,6 +52,7 @@ import { TaskAssignmentView } from './TaskAssignmentView';
 import { BottomNavigation } from 'react-native-paper';
 import { PortalWebView } from './PortalWebView';
 import { NetToolsView } from './NetToolsView';
+import { DeploySupportView } from './DeploySupportView';
 import { FestiveHeaderOverlay } from './FestiveHeaderOverlay';
 import {
   fetchHeaderTheme,
@@ -90,7 +92,8 @@ type ActiveTab =
   | 'OSP'
   | 'SEARCH_360'
   | 'WEBVIEW'
-  | 'NET_TOOLS';
+  | 'NET_TOOLS'
+  | 'DEPLOY_SUPPORT';
 
 export interface TrackedRequest {
   id: string;
@@ -1250,6 +1253,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     );
   }
 
+  // Nếu người dùng chọn mở Báo cáo Giao Dịch - Hỗ trợ triển khai
+  if (activeTab === 'DEPLOY_SUPPORT') {
+    return (
+      <View style={styles.flexOne}>
+        <DeploySupportView
+          token={token}
+          profile={profile}
+          onBack={() => setActiveTab('HOME')}
+        />
+      </View>
+    );
+  }
+
   const filteredStaff = staffList
     .filter(
       (s) =>
@@ -1585,6 +1601,25 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     <Text style={styles.taskCardTitle}>Kiểm Tra Mạng</Text>
                     <Text style={styles.taskCardDesc}>
                       Ping / Trace / DNS
+                    </Text>
+                  </TouchableOpacity>
+
+                  {/* 9. Hỗ trợ triển khai (Báo cáo giao dịch & nhân sự hỗ trợ) */}
+                  <TouchableOpacity
+                    style={[
+                      styles.taskCard,
+                      isCompactMobile && styles.taskCardCompact,
+                      isWideWeb && styles.taskCardWide,
+                    ]}
+                    activeOpacity={0.85}
+                    onPress={() => openTaskTab('DEPLOY_SUPPORT')}
+                  >
+                    <View style={[styles.taskIconBox, { backgroundColor: '#ECFDF5' }]}>
+                      <Wrench size={24} color="#059669" strokeWidth={2.2} />
+                    </View>
+                    <Text style={styles.taskCardTitle}>Hỗ trợ triển khai</Text>
+                    <Text style={styles.taskCardDesc}>
+                      Nhập hỗ trợ & tính tạm tính
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -3036,6 +3071,8 @@ const styles = StyleSheet.create({
   flexOne: {
     flex: 1,
     minHeight: 0,
+    minWidth: 0,
+    width: '100%',
   },
   container: {
     flex: 1,
