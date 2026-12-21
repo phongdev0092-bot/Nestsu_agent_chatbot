@@ -79,6 +79,28 @@ const MYBAE = {
   ROW_HEIGHT: 140
 };
 
+// Sheet nhận yêu cầu Hoàn Tất TKM/XMTT (Triển Khai Mới / Xác Minh Thông Tin)
+const TKM_XMTT = {
+  SHEET_ID: '1Sw-qSbLzvVdcW4rj7ywEZBEzKI6w5M82EQeYJUpdx7M',
+  GID: 1668046687,
+  HEADER_ROW: 1,
+  TASK_OPTIONS: ['Triển Khai Mới', 'Xác Minh Thông Tin'],
+  TASK_TKM: 'Triển Khai Mới',
+  TASK_XMTT: 'Xác Minh Thông Tin',
+  RESULT_NEW: 'Chưa cập nhật',
+  NOTE_NEW: '',
+  EVAL_NEW: 'Chưa đánh giá',
+  DATE_FMT: 'dd/MM/yyyy HH:mm:ss',
+  MAX_IMG_CHARS: 6000000,
+  DRIVE_FOLDER_NAME: 'NextSu_XMTT_Images',
+  ALLOWED_TITLES: [
+    'CB Kỹ thuật TKBT',
+    'CB Hỗ trợ kỹ thuật tại nhà KH',
+    'Đội trưởng Triển khai bảo trì',
+    'QL Quản lý đối tác'
+  ]
+};
+
 // Sheet nhận yêu cầu Phân Công Tay
 const MANUAL = {
   SHEET_ID: '1Sw-qSbLzvVdcW4rj7ywEZBEzKI6w5M82EQeYJUpdx7M',
@@ -125,18 +147,20 @@ const RESETMAC = {
   RESULT_NEW: 'Chưa cập nhật'
 };
 
-// Sheet Thu Hồi Port
+// Sheet Thu/Cấp Port
 const RECALL_PORT = {
   SHEET_ID: '1Sw-qSbLzvVdcW4rj7ywEZBEzKI6w5M82EQeYJUpdx7M',
   GID: 966043489,
   HEADER_ROW: 1,
   TASK: 'Thu Hồi Port',
+  TASK_CAP: 'Cấp Port',
   CAUSE_OPTIONS: ['KH cũ dọn đi', 'HD cũ đã hủy'],
+  CAP_CAUSE_OPTIONS: ['Triển Khai Mới- CDD', 'KPDV'],
   CAUSE_OTHER: 'Khác',
   OTHER_MIN: 1,
   OTHER_MAX: 200,
-  STATUS_NEW: 'Chưa cập nhật',
-  RESULT_NEW: 'Chưa cập nhật'
+  STATUS_NEW: 'Chưa xử lý',
+  RESULT_NEW: 'Chưa xử lý'
 };
 
 // Sheet Giao / Nhận Việc & Thông Báo
@@ -255,6 +279,22 @@ const LICHTRUC = {
   VAL_CA1: 'CA1'
 };
 
+// Sheet Phối Hợp Thu Bill (Clear Tín Hiệu & Cấp Lại Tín Hiệu)
+const BILL_COLLECTION = {
+  SHEET_ID: '1dXsWnon9myjDlcWM6BRLqDt_pxWBmTYFgb17k7R24vc',
+  CLEAR_GID: 0,
+  REISSUE_GID: 1100152201,
+  HEADER_ROW: 1,
+  RESULT_NEW: 'Chưa xử lý',
+  DATE_FMT: 'dd/MM/yyyy HH:mm:ss',
+  PENDING_VALUES: ['chưa xử lý', 'chưa cập nhật'],
+  ALLOWED_TITLES: [
+    'CB Chăm sóc & PT khách hàng',
+    'QL Quản lý đối tác',
+    'Đội trưởng Triển khai bảo trì'
+  ]
+};
+
 /** Trang chính Web hoặc JSON API khi truyền ?api=1 */
 function doGet(e) {
   if (e && e.parameter && e.parameter.action) {
@@ -292,6 +332,8 @@ function handleJsonApi_(req) {
     case 'clearStatus':      res = apiClearStatus(req.token, req.id, req.email); break;
     case 'myBaeSubmit':      res = apiMyBaeSubmit(req.token, req.shd, req.cause1, req.image, req.email); break;
     case 'myBaeStatus':      res = apiMyBaeStatus(req.token, req.id, req.email); break;
+    case 'tkmXmttSubmit':    res = apiTkmXmttSubmit(req.token, req.task, req.shd, req.image1, req.image2, req.location, req.email); break;
+    case 'tkmXmttStatus':    res = apiTkmXmttStatus(req.token, req.id, req.email); break;
     case 'manualOptions':    res = apiManualOptions(req.token, req.email); break;
     case 'manualSubmit':     res = apiManualSubmit(req.token, req.items, req.email); break;
     case 'manualStatus':     res = apiManualStatus(req.token, req.id, req.email); break;
@@ -300,7 +342,7 @@ function handleJsonApi_(req) {
     case 'spamStatus':       res = apiSpamStatus(req.token, req.id, req.email); break;
     case 'resetMacSubmit':   res = apiResetMacSubmit(req.token, req.shd, req.email); break;
     case 'resetMacStatus':   res = apiResetMacStatus(req.token, req.id, req.email); break;
-    case 'recallPortSubmit': res = apiRecallPortSubmit(req.token, req.searchBy, req.shd, req.tapDiem, req.port, req.cause, req.other, req.email); break;
+    case 'recallPortSubmit': res = apiRecallPortSubmit(req.token, req.searchBy, req.shd, req.tapDiem, req.port, req.cause, req.other, req.email, req.task); break;
     case 'recallPortStatus': res = apiRecallPortStatus(req.token, req.id, req.email); break;
     case 'getTapDiemList':   res = apiGetTapDiemList(req.token); break;
     case 'getHeaderTheme':   res = apiGetHeaderTheme(); break;
@@ -339,6 +381,11 @@ function handleJsonApi_(req) {
     // API Hỗ trợ triển khai (nhập trực tiếp + lịch sử, ẩn hoàn toàn cột ID)
     case 'deploySupportList':      res = apiDeploySupportList(req.token, req.forceRefresh, req.email); break;
     case 'deploySupportSubmit':    res = apiDeploySupportSubmit(req.token, req, req.email); break;
+    // API Phối Hợp Thu Bill (Clear Tín Hiệu & Cấp Lại Tín Hiệu)
+    case 'billClearSubmit':        res = apiBillClearSubmit(req.token, req.shd, req.email); break;
+    case 'billReissueSubmit':      res = apiBillReissueSubmit(req.token, req.shd, req.email); break;
+    case 'billClearStatus':        res = apiBillClearStatus(req.token, req.id, req.shd, req.email); break;
+    case 'billReissueStatus':      res = apiBillReissueStatus(req.token, req.id, req.shd, req.email); break;
     default:                 res = { ok: false, msg: 'Action không hợp lệ: ' + action };
   }
   return jsonOut_(res);
@@ -749,7 +796,7 @@ function findEmployeeFresh_(email) {
       email: email,
       name: empName,
       code: get('Mã NV'),
-      title: get('Chức danh'),
+      title: col('Chức danh') >= 0 ? get('Chức danh') : String(row[14] || '').trim(),
       region: get('Vùng'),
       partner: get('Đối tác'),
       block: get('Block'),
@@ -1106,13 +1153,13 @@ function submitRequest_(kind, token, shd, cause, emailHint) {
     if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
     const email = s.email;
     const emp = s.emp;
+    const isClear = kind === 'clear';
     if (!emp.profile.code) return { ok: false, msg: 'Tài khoản chưa có Mã NV trong danh sách.' };
     if (!emp.profile.inside) return { ok: false, msg: 'Tài khoản chưa có Inside Account trong danh sách.' };
 
     shd = String(shd || '').trim().toUpperCase();
     if (!/^[A-Z0-9][A-Z0-9._\-\/]{3,29}$/.test(shd)) return { ok: false, msg: 'SHD không hợp lệ.' };
 
-    const isClear = kind === 'clear';
     const cfg = isClear ? CLEARCLS : BYPASS;
     cause = String(cause || '').trim();
     if (isClear) {
@@ -1695,17 +1742,17 @@ function resetMacStatus_(token, id, emailHint) {
   }
 }
 
-/* ===================== Thu Hồi Port ===================== */
+/* ===================== Thu/Cấp Port ===================== */
 
 function getRecallPortSheet_() {
   const ss = SpreadsheetApp.openById(RECALL_PORT.SHEET_ID);
   const sh = ss.getSheets().filter(function (s) { return s.getSheetId() === RECALL_PORT.GID; })[0];
-  if (!sh) throw new Error('Không tìm thấy tab Thu Hồi Port (gid=' + RECALL_PORT.GID + ')');
+  if (!sh) throw new Error('Không tìm thấy tab Thu/Cấp Port (gid=' + RECALL_PORT.GID + ')');
   return sh;
 }
 
-function apiRecallPortSubmit(token, searchBy, shd, tapDiem, port, cause, other, emailHint) {
-  return submitRecallPort_(token, searchBy, shd, tapDiem, port, cause, other, emailHint);
+function apiRecallPortSubmit(token, searchBy, shd, tapDiem, port, cause, other, emailHint, taskOpt) {
+  return submitRecallPort_(token, searchBy, shd, tapDiem, port, cause, other, emailHint, taskOpt);
 }
 
 function apiRecallPortStatus(token, id, emailHint) {
@@ -1728,7 +1775,7 @@ function apiGetTapDiemList(token) {
   }
 }
 
-function submitRecallPort_(token, searchBy, shd, tapDiem, port, cause, other, emailHint) {
+function submitRecallPort_(token, searchBy, shd, tapDiem, port, cause, other, emailHint, taskOpt) {
   const lock = LockService.getScriptLock();
   let locked = false;
   try {
@@ -1740,11 +1787,18 @@ function submitRecallPort_(token, searchBy, shd, tapDiem, port, cause, other, em
     if (!emp.profile.inside) return { ok: false, msg: 'Tài khoản chưa có Inside Account trong danh sách.' };
 
     searchBy = String(searchBy || 'SHD').trim().toUpperCase();
-    let finalShd = '';
+    const rawTask = String(taskOpt || '').normalize('NFC').trim();
+    const isCapPort = searchBy === 'TAP_DIEM' || normHeader_(rawTask) === normHeader_(RECALL_PORT.TASK_CAP);
+    const taskName = isCapPort ? RECALL_PORT.TASK_CAP : RECALL_PORT.TASK;
+
+    const finalShd = String(shd || '').trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9._\-\/]{3,29}$/.test(finalShd)) {
+      return { ok: false, msg: 'SHD không hợp lệ (từ 4 đến 30 ký tự).' };
+    }
+
     let finalTapDiem = '';
     let finalPort = '';
-
-    if (searchBy === 'TAP_DIEM') {
+    if (isCapPort) {
       finalTapDiem = String(tapDiem || '').split(',')[0].trim().toUpperCase();
       if (!finalTapDiem) return { ok: false, msg: 'Vui lòng chọn hoặc nhập Tập Điểm.' };
 
@@ -1753,24 +1807,30 @@ function submitRecallPort_(token, searchBy, shd, tapDiem, port, cause, other, em
         return { ok: false, msg: 'Vui lòng chọn Port từ 1 đến 16.' };
       }
       finalPort = String(p);
-    } else {
-      finalShd = String(shd || '').trim().toUpperCase();
-      if (!/^[A-Z0-9][A-Z0-9._\-\/]{3,29}$/.test(finalShd)) {
-        return { ok: false, msg: 'SHD không hợp lệ (từ 4 đến 30 ký tự).' };
-      }
     }
 
-    cause = String(cause || '').trim();
-    let cause1;
-    if (cause === RECALL_PORT.CAUSE_OTHER || cause === 'Khác' || cause.indexOf('Khác') === 0) {
+    const allowedCauses = isCapPort ? RECALL_PORT.CAP_CAUSE_OPTIONS : RECALL_PORT.CAUSE_OPTIONS;
+    cause = String(cause || '').normalize('NFC').trim();
+    const normCause = cause.replace(/\s*-\s*/g, '- ').replace(/\s+/g, ' ');
+    let cause1 = '';
+    if (cause === RECALL_PORT.CAUSE_OTHER || cause === 'Khác' || /^Khác(?:\s*:|\s|$)/i.test(cause)) {
       other = String(other || cause.replace(/^Khác[:\s]*/i, '') || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
-      if (!other || other.length < 1) return { ok: false, msg: 'Vui lòng điền rõ nội dung nguyên nhân khác.' };
+      if (!other || other.length < RECALL_PORT.OTHER_MIN) return { ok: false, msg: 'Vui lòng điền rõ nội dung nguyên nhân khác.' };
       if (other.length > RECALL_PORT.OTHER_MAX) return { ok: false, msg: 'Nội dung tối đa ' + RECALL_PORT.OTHER_MAX + ' ký tự.' };
       cause1 = 'Khác: ' + other;
-    } else if (RECALL_PORT.CAUSE_OPTIONS.indexOf(cause) >= 0) {
-      cause1 = cause;
     } else {
-      cause1 = cause || 'KH cũ dọn đi';
+      let matchedCause = '';
+      for (let ci = 0; ci < allowedCauses.length; ci++) {
+        const opt = allowedCauses[ci];
+        if (normHeader_(opt) === normHeader_(cause) || normHeader_(opt) === normHeader_(normCause)) {
+          matchedCause = opt;
+          break;
+        }
+      }
+      if (!matchedCause) {
+        return { ok: false, msg: 'Nguyên nhân không hợp lệ cho tác vụ ' + taskName + '.' };
+      }
+      cause1 = matchedCause;
     }
 
     lock.waitLock(20000);
@@ -1783,7 +1843,7 @@ function submitRecallPort_(token, searchBy, shd, tapDiem, port, cause, other, em
     const c = {};
     names.forEach(function (n) {
       const i = headers.indexOf(normHeader_(n));
-      if (i < 0) throw new Error('Sheet Thu Hồi Port thiếu cột "' + n + '"');
+      if (i < 0) throw new Error('Sheet Thu/Cấp Port thiếu cột "' + n + '"');
       c[n] = i;
     });
 
@@ -1798,7 +1858,7 @@ function submitRecallPort_(token, searchBy, shd, tapDiem, port, cause, other, em
       for (let i = 0; i < n; i++) {
         const v = parseInt(ids[i][0], 10);
         if (!isNaN(v) && v > maxId) maxId = v;
-        if (ids[i][0] !== '') lastDataRow = first + i;
+        if (String(ids[i][0] || '').trim() !== '') lastDataRow = first + i;
       }
     }
 
@@ -1808,7 +1868,7 @@ function submitRecallPort_(token, searchBy, shd, tapDiem, port, cause, other, em
 
     const vals = {
       'ID': newId,
-      'Tác Vụ': RECALL_PORT.TASK,
+      'Tác Vụ': taskName,
       'Email': email,
       'MSNV': emp.profile.code,
       'Account Inside': emp.profile.inside,
@@ -1833,8 +1893,10 @@ function submitRecallPort_(token, searchBy, shd, tapDiem, port, cause, other, em
     });
     SpreadsheetApp.flush();
 
-    const displayShd = finalShd || (finalTapDiem + ' [Port ' + finalPort + ']');
-    return { ok: true, id: newId, shd: displayShd, task: RECALL_PORT.TASK };
+    const displayShd = isCapPort
+      ? (finalShd + ' • ' + finalTapDiem + ' (P.' + finalPort + ')')
+      : finalShd;
+    return { ok: true, id: newId, shd: displayShd, task: taskName, status: RECALL_PORT.RESULT_NEW };
   } catch (e) {
     console.error(e);
     return { ok: false, msg: 'Lỗi hệ thống: ' + (e && e.message ? e.message : e) };
@@ -1868,7 +1930,12 @@ function recallPortStatus_(token, id, emailHint) {
       if (normEmail_(rv[cMail]) === email) {
         const thaoTac = String(rv[cSt] || '').normalize('NFC').trim();
         const result = String(rv[cRes] || '').normalize('NFC').trim();
-        return { ok: true, status: result, note: isPendingStatus_(thaoTac) ? '' : thaoTac, pending: isPendingStatus_(result) };
+        const effectiveStatus = !isPendingStatus_(result)
+          ? result
+          : (!isPendingStatus_(thaoTac) ? thaoTac : (result || thaoTac || RECALL_PORT.RESULT_NEW));
+        const effectivePending = isPendingStatus_(result) && isPendingStatus_(thaoTac);
+        const noteText = (isPendingStatus_(thaoTac) || normHeader_(thaoTac) === normHeader_(effectiveStatus)) ? '' : thaoTac;
+        return { ok: true, status: effectiveStatus, note: noteText, pending: effectivePending };
       }
     }
     return { ok: false, notFound: true, msg: 'Không tìm thấy yêu cầu #' + id + '.' };
@@ -5024,5 +5091,508 @@ function apiDeploySupportSubmit(token, req, emailHint) {
     return serverError_(e);
   } finally {
     if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+/* ===================== Phối Hợp Thu Bill (Clear Tín Hiệu / Cấp Lại Tín Hiệu) ===================== */
+
+function getBillSheetByGid_(gid, label) {
+  const ss = SpreadsheetApp.openById(BILL_COLLECTION.SHEET_ID);
+  const sh = ss.getSheets().filter(function (s) { return s.getSheetId() === gid; })[0];
+  if (!sh) throw new Error('Không tìm thấy tab ' + label + ' (gid=' + gid + ')');
+  return sh;
+}
+function getBillClearSheet_() { return getBillSheetByGid_(BILL_COLLECTION.CLEAR_GID, 'Clear Tín Hiệu'); }
+function getBillReissueSheet_() { return getBillSheetByGid_(BILL_COLLECTION.REISSUE_GID, 'Cấp Lại Tín Hiệu'); }
+
+function billHdr_(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function billColMap_(sh, headerRow, names) {
+  const headers = sh.getRange(headerRow, 1, 1, sh.getLastColumn()).getValues()[0].map(billHdr_);
+  const c = {};
+  names.forEach(function (n) {
+    const i = headers.indexOf(billHdr_(n));
+    if (i < 0) throw new Error('Sheet thiếu cột "' + n + '"');
+    c[n] = i;
+  });
+  return c;
+}
+
+function billRandomMac_() {
+  const b = [];
+  for (let i = 0; i < 6; i++) b.push(Math.floor(Math.random() * 256));
+  b[0] = (b[0] & 0xfe) & 0xfc; // unicast, universally administered
+  return b.map(function (x) { return ('0' + x.toString(16)).slice(-2); }).join(':');
+}
+
+function isBillPending_(s) {
+  const v = normHeader_(s);
+  return v === '' || BILL_COLLECTION.PENDING_VALUES.indexOf(v) >= 0;
+}
+
+function normBillJobTitle_(s) {
+  return String(s || '').normalize('NFC').toLowerCase().replace(/\s*&\s*/g, ' & ').replace(/\s+/g, ' ').trim();
+}
+
+function hasAllowedJobTitle_(emp, _role, allowedTitles) {
+  const userTitle = normBillJobTitle_(emp && emp.profile ? emp.profile.title : '');
+  // Quy tắc 4: Cột Chức danh trống -> không cấp quyền tác vụ vận hành
+  if (!userTitle) return false;
+  return allowedTitles.some(function (t) {
+    return normBillJobTitle_(t) === userTitle;
+  });
+}
+
+function canUseBillCollection_(emp, role) {
+  return hasAllowedJobTitle_(emp, role, BILL_COLLECTION.ALLOWED_TITLES);
+}
+
+function canUseTkmXmtt_(emp, role) {
+  return hasAllowedJobTitle_(emp, role, TKM_XMTT.ALLOWED_TITLES);
+}
+
+function apiBillClearSubmit(token, shd, emailHint) { return submitBillSignal_('clear', token, shd, emailHint); }
+function apiBillReissueSubmit(token, shd, emailHint) { return submitBillSignal_('reissue', token, shd, emailHint); }
+function apiBillClearStatus(token, id, shd, emailHint) { return billSignalStatus_('clear', token, id, shd, emailHint); }
+function apiBillReissueStatus(token, id, shd, emailHint) { return billSignalStatus_('reissue', token, id, shd, emailHint); }
+
+function submitBillSignal_(kind, token, shd, emailHint) {
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    if (!canUseBillCollection_(s.emp, s.role)) {
+      return { ok: false, forbidden: true, msg: 'Chức danh của bạn không có quyền thực hiện Phối Hợp Thu Bill.' };
+    }
+
+    shd = String(shd || '').trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9._\-\/]{3,29}$/.test(shd)) {
+      return { ok: false, msg: 'SHD không hợp lệ.' };
+    }
+
+    const isClear = kind === 'clear';
+    lock.waitLock(20000);
+    locked = true;
+
+    const sh = isClear ? getBillClearSheet_() : getBillReissueSheet_();
+    const H = BILL_COLLECTION.HEADER_ROW;
+    const names = isClear
+      ? ['ID', 'Ho va Ten', 'Mail', 'SHD', 'MAC', 'Ket qua', 'Ngay cap nhat']
+      : ['ID', 'Ho va Ten', 'Mail', 'SHD', 'Ket qua', 'Ngay cap nhat'];
+    const c = billColMap_(sh, H, names);
+
+    const lastRow = sh.getLastRow();
+    let maxId = 0;
+    let lastDataRow = H;
+    if (lastRow > H) {
+      const n = lastRow - H;
+      const ids = sh.getRange(H + 1, c['ID'] + 1, n, 1).getValues();
+      const shds = sh.getRange(H + 1, c['SHD'] + 1, n, 1).getDisplayValues();
+      const res = sh.getRange(H + 1, c['Ket qua'] + 1, n, 1).getDisplayValues();
+      for (let i = 0; i < n; i++) {
+        const v = parseInt(ids[i][0], 10);
+        if (!isNaN(v) && v > maxId) maxId = v;
+        if (ids[i][0] !== '' || String(shds[i][0]).trim() !== '') lastDataRow = H + 1 + i;
+      }
+      for (let i = n - 1; i >= 0; i--) {
+        if (String(shds[i][0]).normalize('NFC').trim().toUpperCase() === shd && isBillPending_(res[i][0])) {
+          return { ok: true, resumed: true, id: String(ids[i][0]), shd: shd };
+        }
+      }
+    }
+
+    let newId;
+    if (isClear) {
+      newId = maxId + 1;
+    } else {
+      const cs = getBillClearSheet_();
+      const cc = billColMap_(cs, BILL_COLLECTION.HEADER_ROW, ['ID', 'SHD']);
+      const cl = cs.getLastRow();
+      let found = '';
+      if (cl > BILL_COLLECTION.HEADER_ROW) {
+        const n2 = cl - BILL_COLLECTION.HEADER_ROW;
+        const cIds = cs.getRange(BILL_COLLECTION.HEADER_ROW + 1, cc['ID'] + 1, n2, 1).getValues();
+        const cShd = cs.getRange(BILL_COLLECTION.HEADER_ROW + 1, cc['SHD'] + 1, n2, 1).getDisplayValues();
+        for (let i = n2 - 1; i >= 0; i--) {
+          if (String(cShd[i][0]).normalize('NFC').trim().toUpperCase() === shd) {
+            found = cIds[i][0];
+            break;
+          }
+        }
+      }
+      if (found === '') {
+        return {
+          ok: false,
+          msg: 'SHD ' + shd + ' chưa có bên Clear Tín Hiệu nên chưa thể Cấp lại tín hiệu.'
+        };
+      }
+      newId = found;
+    }
+
+    const newRow = lastDataRow + 1;
+    if (newRow > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), newRow - sh.getMaxRows());
+
+    sh.getRange(newRow, c['ID'] + 1).setValue(newId);
+    sh.getRange(newRow, c['Ho va Ten'] + 1).setValue(s.emp.profile.name || '');
+    sh.getRange(newRow, c['Mail'] + 1).setNumberFormat('@').setValue(s.email);
+    sh.getRange(newRow, c['SHD'] + 1).setNumberFormat('@').setValue(shd);
+    if (isClear) sh.getRange(newRow, c['MAC'] + 1).setNumberFormat('@').setValue(billRandomMac_());
+    sh.getRange(newRow, c['Ket qua'] + 1).setValue(BILL_COLLECTION.RESULT_NEW);
+    sh.getRange(newRow, c['Ngay cap nhat'] + 1).setNumberFormat(BILL_COLLECTION.DATE_FMT).setValue(new Date());
+    SpreadsheetApp.flush();
+
+    return { ok: true, id: String(newId), shd: shd };
+  } catch (e) {
+    console.error(e);
+    return { ok: false, msg: 'Lỗi hệ thống: ' + (e && e.message ? e.message : e) };
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+function billSignalStatus_(kind, token, id, shd, emailHint) {
+  try {
+    if (!sessionEmailFast_(token, emailHint)) {
+      return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    }
+    id = String(id || '').trim();
+    shd = String(shd || '').normalize('NFC').trim().toUpperCase();
+    if (!/^\d{1,12}$/.test(id)) return { ok: false, notFound: true, msg: 'Mã yêu cầu không hợp lệ.' };
+
+    const isClear = kind === 'clear';
+    const sh = isClear ? getBillClearSheet_() : getBillReissueSheet_();
+    const H = BILL_COLLECTION.HEADER_ROW;
+    const c = billColMap_(sh, H, ['ID', 'SHD', 'Ket qua']);
+    const lastRow = sh.getLastRow();
+    if (lastRow <= H) return { ok: false, notFound: true, msg: 'Không tìm thấy yêu cầu #' + id + '.' };
+
+    const start = Math.max(H + 1, lastRow - 1999);
+    const cnt = lastRow - start + 1;
+    const rd = function (ci) { return sh.getRange(start, ci + 1, cnt, 1).getDisplayValues(); };
+    const ids = rd(c['ID']);
+    const shds = rd(c['SHD']);
+    const res = rd(c['Ket qua']);
+    for (let i = cnt - 1; i >= 0; i--) {
+      if (String(ids[i][0]).trim() !== id) continue;
+      if (shd && String(shds[i][0]).normalize('NFC').trim().toUpperCase() !== shd) continue;
+      const st = String(res[i][0] || '').normalize('NFC').trim();
+      return { ok: true, status: st, pending: isBillPending_(st) };
+    }
+    return { ok: false, notFound: true, msg: 'Không tìm thấy yêu cầu #' + id + '.' };
+  } catch (e) {
+    return serverError_(e);
+  }
+}
+
+/* ===================== Hoàn Tất TKM/XMTT (Triển Khai Mới / Xác Minh Thông Tin) ===================== */
+
+/**
+ * Hàm chạy 1 lần trong Google Apps Script Editor để cấp quyền truy cập Sheet + Google Drive
+ * (phục vụ lưu Hình Ảnh 1 & Hình Ảnh 2 dưới dạng đường dẫn URL công khai cho Web).
+ */
+function authorizeTkmXmttDrive() {
+  const sh = getTkmXmttSheet_();
+  const folder = getTkmImageFolder_();
+  return {
+    ok: true,
+    sheetName: sh.getName(),
+    folderId: folder.getId(),
+    folderName: folder.getName()
+  };
+}
+
+function getTkmXmttSheet_() {
+  const ss = SpreadsheetApp.openById(TKM_XMTT.SHEET_ID);
+  const sh = ss.getSheets().filter(function (s) { return s.getSheetId() === TKM_XMTT.GID; })[0];
+  if (!sh) throw new Error('Không tìm thấy tab Hoàn Tất TKM/XMTT (gid=' + TKM_XMTT.GID + ')');
+  return sh;
+}
+
+function getTkmImageFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  const savedId = props.getProperty('TKM_XMTT_FOLDER_ID');
+  if (savedId) {
+    try {
+      const existing = DriveApp.getFolderById(savedId);
+      if (existing && !existing.isTrashed()) return existing;
+    } catch (e) {}
+  }
+  const it = DriveApp.getFoldersByName(TKM_XMTT.DRIVE_FOLDER_NAME);
+  const folder = it.hasNext() ? it.next() : DriveApp.createFolder(TKM_XMTT.DRIVE_FOLDER_NAME);
+  try {
+    folder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (e) {}
+  props.setProperty('TKM_XMTT_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+/**
+ * Lưu ảnh base64 lên Google Drive công khai (ANYONE_WITH_LINK / VIEW) và trả về URL ảnh trực tiếp
+ * (`https://lh3.googleusercontent.com/d/<FILE_ID>`) để phục vụ hiển thị trực tiếp trên Web (<img src>).
+ */
+function uploadTkmImageToDrive_(dataUri, shd, slotTag) {
+  const m = String(dataUri || '').match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+\/=\r\n]+)$/i);
+  if (!m) throw new Error('Định dạng hình ảnh không hợp lệ (' + slotTag + ').');
+  const rawExt = m[1].toLowerCase();
+  const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+  const mime = rawExt === 'jpg' ? 'image/jpeg' : ('image/' + rawExt);
+  const b64 = m[2].replace(/\s+/g, '');
+  const bytes = Utilities.base64Decode(b64);
+  const safeShd = String(shd || 'SHD').replace(/[^A-Z0-9_-]/gi, '_');
+  const ts = Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyyMMdd_HHmmss');
+  const fileName = safeShd + '_' + slotTag + '_' + ts + '.' + ext;
+
+  const folder = getTkmImageFolder_();
+  const blob = Utilities.newBlob(bytes, mime, fileName);
+  const file = folder.createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  return 'https://lh3.googleusercontent.com/d/' + file.getId();
+}
+
+/**
+ * Khớp tiêu đề cột linh hoạt (hỗ trợ cả NFC lẫn NFD như "Tác Vụ" và fallback không dấu)
+ */
+function tkmColMap_(sh, headerRow, names) {
+  const rawHeaders = sh.getRange(headerRow, 1, 1, sh.getLastColumn()).getValues()[0];
+  const nfcHeaders = rawHeaders.map(normHeader_);
+  const asciiHeaders = rawHeaders.map(billHdr_);
+  const c = {};
+  names.forEach(function (n) {
+    let i = nfcHeaders.indexOf(normHeader_(n));
+    if (i < 0) i = asciiHeaders.indexOf(billHdr_(n));
+    if (i < 0) throw new Error('Sheet Hoàn Tất TKM/XMTT thiếu cột "' + n + '"');
+    c[n] = i;
+  });
+  return c;
+}
+
+function isValidLocationCoord_(loc) {
+  const m = String(loc || '').trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+  if (!m) return false;
+  const lat = Number(m[1]);
+  const lng = Number(m[2]);
+  return isFinite(lat) && isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+}
+
+function apiTkmXmttSubmit(token, task, shd, image1, image2, location, emailHint) {
+  return submitTkmXmtt_(token, task, shd, image1, image2, location, emailHint);
+}
+
+function apiTkmXmttStatus(token, id, emailHint) {
+  return tkmXmttStatus_(token, id, emailHint);
+}
+
+function submitTkmXmtt_(token, task, shd, image1, image2, location, emailHint) {
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    if (!canUseTkmXmtt_(s.emp, s.role)) {
+      return { ok: false, forbidden: true, msg: 'Chức danh của bạn không có quyền thực hiện Hoàn Tất TKM/XMTT.' };
+    }
+    const email = s.email;
+    const emp = s.emp;
+    if (!emp.profile.code) return { ok: false, msg: 'Tài khoản chưa có Mã NV trong danh sách.' };
+    if (!emp.profile.inside) return { ok: false, msg: 'Tài khoản chưa có Inside Account trong danh sách.' };
+
+    task = String(task || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    if (TKM_XMTT.TASK_OPTIONS.indexOf(task) < 0) {
+      return { ok: false, msg: 'Tác vụ không hợp lệ. Vui lòng chọn Triển Khai Mới hoặc Xác Minh Thông Tin.' };
+    }
+
+    shd = String(shd || '').trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9._\-\/]{3,29}$/.test(shd)) {
+      return { ok: false, msg: 'SHD không hợp lệ.' };
+    }
+
+    const isXmtt = task === TKM_XMTT.TASK_XMTT;
+    let img1Data = '';
+    let img2Data = '';
+    let cleanLocation = '';
+
+    if (isXmtt) {
+      img1Data = String(image1 || '').trim();
+      img2Data = String(image2 || '').trim();
+      if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+\/=\r\n]+$/i.test(img1Data)) {
+        return { ok: false, msg: 'Vui lòng chụp hoặc đính kèm Hình Ảnh 1 (Nhà KHG) hợp lệ.' };
+      }
+      if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+\/=\r\n]+$/i.test(img2Data)) {
+        return { ok: false, msg: 'Vui lòng chụp hoặc đính kèm Hình Ảnh 2 (Biển Nhà / Trước Nhà Góc Rộng) hợp lệ.' };
+      }
+      if (img1Data.length > TKM_XMTT.MAX_IMG_CHARS || img2Data.length > TKM_XMTT.MAX_IMG_CHARS) {
+        return { ok: false, msg: 'Kích thước hình ảnh quá lớn, vui lòng chụp lại ảnh nhỏ hơn.' };
+      }
+      cleanLocation = String(location || '').trim();
+      if (!isValidLocationCoord_(cleanLocation)) {
+        return { ok: false, msg: 'Vị trí thiết bị (Location) không hợp lệ. Vui lòng bật GPS và thử lại.' };
+      }
+    }
+
+    lock.waitLock(25000);
+    locked = true;
+
+    const sh = getTkmXmttSheet_();
+    const H = TKM_XMTT.HEADER_ROW;
+    const names = [
+      'ID',
+      'Tác Vụ',
+      'Email',
+      'MSNV',
+      'Account Inside',
+      'SHD',
+      'Hình Ảnh 1',
+      'Hình Ảnh 2',
+      'Ngày Cập Nhật',
+      'Kết Quả',
+      'Ghi Chú',
+      'Location',
+      'Address of Location',
+      'Địa chỉ KH',
+      'Đánh Giá Xác Thực'
+    ];
+    const c = tkmColMap_(sh, H, names);
+
+    const lastRow = sh.getLastRow();
+    const lastCol = sh.getLastColumn();
+    let maxId = 0;
+    let lastDataRow = H;
+    if (lastRow > H) {
+      const n = lastRow - H;
+      const first = H + 1;
+      const ids = sh.getRange(first, c['ID'] + 1, n, 1).getValues();
+      const shds = sh.getRange(first, c['SHD'] + 1, n, 1).getDisplayValues();
+      for (let i = 0; i < n; i++) {
+        const v = parseInt(ids[i][0], 10);
+        if (!isNaN(v) && v > maxId) maxId = v;
+        if (ids[i][0] !== '' || String(shds[i][0]).trim() !== '') lastDataRow = first + i;
+      }
+
+      const hits = sh.getRange(first, c['SHD'] + 1, n, 1).createTextFinder(shd).matchEntireCell(true).findAll();
+      for (let k = 0; k < hits.length && k < 20; k++) {
+        const rv = sh.getRange(hits[k].getRow(), 1, 1, lastCol).getDisplayValues()[0];
+        const rowTask = String(rv[c['Tác Vụ']] || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+        if (rowTask === task && isPendingStatus_(rv[c['Kết Quả']])) {
+          if (normEmail_(rv[c['Email']]) === email) {
+            return { ok: true, resumed: true, id: String(rv[c['ID']]), shd: shd, task: task };
+          }
+          return { ok: false, msg: 'SHD ' + shd + ' (' + task + ') đã được gửi và đang chờ xử lý.' };
+        }
+      }
+    }
+
+    let img1Url = '';
+    let img2Url = '';
+    if (isXmtt) {
+      try {
+        img1Url = uploadTkmImageToDrive_(img1Data, shd, 'NhaKHG');
+        img2Url = uploadTkmImageToDrive_(img2Data, shd, 'BienNha');
+      } catch (driveErr) {
+        console.error(driveErr);
+        const errMsg = String(driveErr && driveErr.message ? driveErr.message : driveErr);
+        if (errMsg.toLowerCase().indexOf('permission') >= 0 || errMsg.toLowerCase().indexOf('driveapp') >= 0 || errMsg.toLowerCase().indexOf('auth') >= 0) {
+          return {
+            ok: false,
+            msg: 'Apps Script chưa được cấp quyền Google Drive để lưu hình ảnh web. Vui lòng chạy hàm authorizeTkmXmttDrive() một lần trong Apps Script Editor rồi Deploy bản mới.'
+          };
+        }
+        return { ok: false, msg: 'Lỗi tải hình ảnh lên hệ thống web: ' + errMsg };
+      }
+    }
+
+    const newId = maxId + 1;
+    const newRow = lastDataRow + 1;
+    if (newRow > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), newRow - sh.getMaxRows());
+
+    const vals = {
+      'ID': newId,
+      'Tác Vụ': task,
+      'Email': email,
+      'MSNV': emp.profile.code,
+      'Account Inside': emp.profile.inside,
+      'SHD': shd,
+      'Hình Ảnh 1': img1Url,
+      'Hình Ảnh 2': img2Url,
+      'Ngày Cập Nhật': new Date(),
+      'Kết Quả': TKM_XMTT.RESULT_NEW,
+      'Ghi Chú': TKM_XMTT.NOTE_NEW,
+      'Location': cleanLocation,
+      'Address of Location': TKM_XMTT.EVAL_NEW,
+      'Địa chỉ KH': TKM_XMTT.EVAL_NEW,
+      'Đánh Giá Xác Thực': TKM_XMTT.EVAL_NEW
+    };
+
+    const TEXT_COLS = ['MSNV', 'SHD', 'Account Inside', 'Location'];
+    Object.keys(vals).forEach(function (colName) {
+      const cell = sh.getRange(newRow, c[colName] + 1);
+      if (TEXT_COLS.indexOf(colName) >= 0) cell.setNumberFormat('@');
+      if (colName === 'Ngày Cập Nhật') cell.setNumberFormat(TKM_XMTT.DATE_FMT);
+      cell.setValue(vals[colName]);
+    });
+    SpreadsheetApp.flush();
+
+    return {
+      ok: true,
+      id: String(newId),
+      shd: shd,
+      task: task,
+      image1Url: img1Url,
+      image2Url: img2Url
+    };
+  } catch (e) {
+    console.error(e);
+    return { ok: false, msg: 'Lỗi hệ thống: ' + (e && e.message ? e.message : e) };
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+function tkmXmttStatus_(token, id, emailHint) {
+  try {
+    const email = sessionEmailFast_(token, emailHint);
+    if (!email) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    id = String(id || '').trim();
+    if (!/^\d{1,12}$/.test(id)) return { ok: false, notFound: true, msg: 'Mã yêu cầu không hợp lệ.' };
+
+    const sh = getTkmXmttSheet_();
+    const H = TKM_XMTT.HEADER_ROW;
+    const c = tkmColMap_(sh, H, ['ID', 'Email', 'Kết Quả', 'Ghi Chú', 'Đánh Giá Xác Thực']);
+    const lastRow = sh.getLastRow();
+    const lastCol = sh.getLastColumn();
+    if (lastRow <= H) return { ok: false, notFound: true, msg: 'Không tìm thấy yêu cầu #' + id + '.' };
+
+    const hits = sh.getRange(H + 1, c['ID'] + 1, lastRow - H, 1).createTextFinder(id).matchEntireCell(true).findAll();
+    for (let i = 0; i < hits.length && i < 5; i++) {
+      const rv = sh.getRange(hits[i].getRow(), 1, 1, lastCol).getDisplayValues()[0];
+      if (normEmail_(rv[c['Email']]) === email) {
+        const result = String(rv[c['Kết Quả']] || '').normalize('NFC').trim();
+        const ghiChu = String(rv[c['Ghi Chú']] || '').normalize('NFC').trim();
+        const danhGia = String(rv[c['Đánh Giá Xác Thực']] || '').normalize('NFC').trim();
+        const notes = [];
+        if (ghiChu) notes.push(ghiChu);
+        if (danhGia && normHeader_(danhGia) !== normHeader_(TKM_XMTT.EVAL_NEW)) {
+          notes.push('Đánh giá xác thực: ' + danhGia);
+        }
+        return {
+          ok: true,
+          status: result,
+          note: notes.join(' • '),
+          pending: isPendingStatus_(result)
+        };
+      }
+    }
+    return { ok: false, notFound: true, msg: 'Không tìm thấy yêu cầu #' + id + '.' };
+  } catch (e) {
+    return serverError_(e);
   }
 }

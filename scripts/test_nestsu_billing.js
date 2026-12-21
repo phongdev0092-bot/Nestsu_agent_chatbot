@@ -3,6 +3,7 @@
  * scripts/test_nestsu_billing.js — Kiểm thử tự động cho luồng Chatbot NestSu Liệt Kê Cước & Code.gs.
  */
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -258,6 +259,54 @@ async function test(name, fn) {
     assert.equal(detectNestsuQuery_('bill:INVALID'), null);
     assert.equal(detectNestsuQuery_('bill:SG12'), null);
     assert.equal(detectNestsuQuery_('SGAFN8012').kind, 'shd');
+  });
+
+  await test('Hóa đơn Đã Hủy Hóa Đơn (VD SGH263406 66,000đ) KHÔNG tính nợ cước, chỉ ghi chú nhỏ Hủy Hóa Đơn', () => {
+    const pyScript = `
+import json, sys
+sys.path.insert(0, r'${path.resolve(ROOT, 'chatbot_server').replace(/\\/g, '\\\\')}')
+from inside_lookup import analyze_billing_rows
+
+rows = [
+    {'STT': '16', 'Nội dung': 'Cuoc Internet 2025.10', 'Hóa đơn': 'M25SG05689188', 'Ngày Phát Hành': '31/10/2025 00:00:00', 'Loại hóa đơn': 'Hóa đơn điện tử', 'Số tiền': '272,600', 'Đã TT': '272,600', 'Ghi chú': 'M-Service-Online\\n16/11/2025\\n04:26:19'},
+    {'STT': '17', 'Nội dung': 'Trả trước Cloud Camera Recare', 'Hóa đơn': 'U24SG00778959', 'Ngày Phát Hành': '03/05/2024 00:00:00', 'Loại hóa đơn': 'Hóa đơn điện tử', 'Số tiền': '132,000', 'Đã TT': '132,000', 'Ghi chú': 'M-Service-Online\\n13/05/2024\\n22:11:26'},
+    {'STT': '21', 'Nội dung': '1T Tra truoc truyen hinh', 'Hóa đơn': 'USGG0587710', 'Ngày Phát Hành': '04/01/2019 00:00:00', 'Loại hóa đơn': 'Hóa đơn giấy', 'Số tiền': '66,000', 'Đã TT': '0', 'Ghi chú': 'Đã Hủy Hóa Đơn\\nIn BB thay thế'},
+]
+out = analyze_billing_rows(rows, shd='SGH263406')
+
+# Trường hợp dòng mới nhất bị hủy là Trả trước -> không được tính là đang trả trước hoặc nợ
+rows_newest_cancelled = [
+    {'STT': '1', 'Nội dung': 'Trả trước Internet', 'Hóa đơn': 'U26SG001', 'Ngày Phát Hành': '20/12/2026 00:00:00', 'Loại hóa đơn': 'Hóa đơn điện tử', 'Số tiền': '1,200,000', 'Đã TT': '0', 'Ghi chú': 'Đã Hủy Hóa Đơn'},
+    {'STT': '2', 'Nội dung': 'Cuoc Internet 2026.11', 'Hóa đơn': 'M26SG002', 'Ngày Phát Hành': '30/11/2026 00:00:00', 'Loại hóa đơn': 'Hóa đơn điện tử', 'Số tiền': '230,000', 'Đã TT': '230,000', 'Ghi chú': 'ZaloPay Billing\\n05/12/2026 10:00:00'},
+]
+out2 = analyze_billing_rows(rows_newest_cancelled, shd='SGH263406')
+print(json.dumps({'out': out, 'out2': out2}, ensure_ascii=False))
+`;
+    const stdout = execFileSync('python', ['-c', pyScript], { encoding: 'utf8' });
+    const { out, out2 } = JSON.parse(stdout);
+
+    assert.equal(out.status, 'POSTPAID_PAID');
+    assert.equal(out.unpaid.bill_count, 0);
+    assert.equal(out.unpaid.total_amount, 0);
+    assert.equal(out.cancelled.bill_count, 1);
+    assert.equal(out.cancelled.total_amount, 66000);
+    assert.equal(out.cancelled.rows[0].noi_dung, '1T Tra truoc truyen hinh');
+    assert.equal(out.cancelled.rows[0].is_cancelled, true);
+
+    assert.equal(out2.status, 'POSTPAID_PAID');
+    assert.equal(out2.payment_mode, 'postpaid');
+    assert.equal(out2.unpaid.bill_count, 0);
+    assert.equal(out2.cancelled.bill_count, 1);
+
+    const reply = svc.buildBillingReply(out);
+    assertNoInternalLeak(reply);
+    const dump = JSON.stringify(reply);
+    assert.ok(dump.includes('KH không nợ cước và đang trả sau'));
+    assert.ok(dump.includes('Không nợ cước'));
+    assert.ok(dump.includes('Hủy Hóa Đơn'));
+    assert.ok(dump.includes('không tính nợ'));
+    assert.ok(!dump.includes('còn 1 bill nợ'));
+    assert.ok(!dump.includes('Tổng bill nợ'));
   });
 
   console.log(`\n[OK] Toàn bộ ${passed} nhóm kiểm thử NestSu Cước đều đạt.`);

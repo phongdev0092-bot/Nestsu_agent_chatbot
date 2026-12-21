@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -35,10 +35,23 @@ import {
   Bell,
   CheckCheck,
   ClipboardCheck,
+  CreditCard,
+  AlertCircle,
+  MapPin,
+  Lock,
 } from './AppIcon';
 import * as ImagePicker from 'expo-image-picker';
 import { CONFIG } from '../config';
 import { Alert } from '../utils/alert';
+import {
+  canExecuteTaskTab,
+  getCardVisibility,
+} from '../utils/cardPermissions';
+import {
+  getCurrentDeviceLocation,
+  isValidLocationString,
+} from '../services/deviceLocation';
+import { normalizePickedImageToDataUri } from '../utils/imageUploadHelper';
 import {
   callAppsScriptJsonApi,
   EmployeeProfile,
@@ -85,10 +98,12 @@ type ActiveTab =
   | 'BYPASS'
   | 'CLEAR'
   | 'MYBAE'
+  | 'TKM_XMTT'
   | 'MANUAL'
   | 'SPAM'
   | 'RESETMAC'
   | 'RECALL_PORT'
+  | 'BILL_COLLECTION'
   | 'OSP'
   | 'SEARCH_360'
   | 'WEBVIEW'
@@ -97,7 +112,19 @@ type ActiveTab =
 
 export interface TrackedRequest {
   id: string;
-  taskType: 'BYPASS' | 'CLEAR' | 'MYBAE' | 'MANUAL' | 'SPAM' | 'RESETMAC' | 'RECALL_PORT' | 'OSP' | 'SEARCH_360';
+  taskType:
+    | 'BYPASS'
+    | 'CLEAR'
+    | 'MYBAE'
+    | 'TKM_XMTT'
+    | 'MANUAL'
+    | 'SPAM'
+    | 'RESETMAC'
+    | 'RECALL_PORT'
+    | 'BILL_CLEAR'
+    | 'BILL_REISSUE'
+    | 'OSP'
+    | 'SEARCH_360';
   taskName: string;
   shd: string;
   status: string;
@@ -131,6 +158,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('HOME');
   const [mainTab, setMainTab] = useState<number>(0); // 0=Công việc, 1=Nhận việc, 2=Yêu cầu, 3=Lịch trực, 4=User
+  const cardAccess = useMemo(
+    () => getCardVisibility(profile),
+    [profile.role, profile.title]
+  );
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [history, setHistory] = useState<TrackedRequest[]>([]);
   const [isRefreshingStatus, setIsRefreshingStatus] = useState<boolean>(false);
@@ -146,6 +177,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const refreshAssignmentsAndNotifs = useCallback(
     async (withLoader = false) => {
+      if (!cardAccess.canSeeAssignWork) {
+        setAssignedActiveCount(0);
+        setNotifications([]);
+        setUnreadNotifCount(0);
+        return;
+      }
       if (withLoader) setLoadingNotifs(true);
       try {
         const [tasksRes, notifRes] = await Promise.all([
@@ -172,16 +209,38 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         if (withLoader) setLoadingNotifs(false);
       }
     },
-    [profile.email, profile.inside, profile.role, token]
+    [cardAccess.canSeeAssignWork, profile.email, profile.inside, profile.role, token]
   );
 
   useEffect(() => {
+    if (!cardAccess.canSeeAssignWork) return;
     void refreshAssignmentsAndNotifs(false);
     const timer = setInterval(() => {
       void refreshAssignmentsAndNotifs(false);
     }, 25000);
     return () => clearInterval(timer);
-  }, [refreshAssignmentsAndNotifs]);
+  }, [cardAccess.canSeeAssignWork, refreshAssignmentsAndNotifs]);
+
+  // Bảo đảm tab hiện tại luôn nằm trong phạm vi quyền Chức danh
+  useEffect(() => {
+    if (
+      (mainTab === 1 && !cardAccess.canSeeAssignWork) ||
+      (mainTab === 2 && !cardAccess.canSeeRequests) ||
+      (mainTab === 3 && !cardAccess.canSeeSchedule)
+    ) {
+      setMainTab(0);
+    }
+    if (activeTab !== 'HOME' && !canExecuteTaskTab(activeTab, profile)) {
+      setActiveTab('HOME');
+    }
+  }, [
+    activeTab,
+    cardAccess.canSeeAssignWork,
+    cardAccess.canSeeRequests,
+    cardAccess.canSeeSchedule,
+    mainTab,
+    profile,
+  ]);
 
   const handleOpenNotifModal = () => {
     setShowNotifModal(true);
@@ -324,6 +383,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         return 'clearStatus';
       case 'MYBAE':
         return 'myBaeStatus';
+      case 'TKM_XMTT':
+        return 'tkmXmttStatus';
       case 'MANUAL':
         return 'manualStatus';
       case 'SPAM':
@@ -332,6 +393,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         return 'resetMacStatus';
       case 'RECALL_PORT':
         return 'recallPortStatus';
+      case 'BILL_CLEAR':
+        return 'billClearStatus';
+      case 'BILL_REISSUE':
+        return 'billReissueStatus';
       case 'OSP':
         return 'ospStatus';
       case 'SEARCH_360':
@@ -390,6 +455,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     // 2. Nhóm ĐÃ HOÀN TẤT / THÀNH CÔNG -> Luôn hiển thị MÀU XANH LÁ
     const isDone =
       s.includes('đã xử lý') ||
+      s.includes('đã xử lí') ||
       s.includes('hoàn tất') ||
       s.includes('thành công') ||
       s.includes('xong') ||
@@ -440,6 +506,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         action,
         token,
         id: item.id,
+        shd: item.shd,
         email: profile.email,
       });
 
@@ -647,6 +714,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   );
   const [attachedImageUri, setAttachedImageUri] = useState<string | null>(null);
 
+  // States cho Hoàn Tất TKM/XMTT
+  const [tkmTask, setTkmTask] = useState<'Triển Khai Mới' | 'Xác Minh Thông Tin'>(
+    'Triển Khai Mới'
+  );
+  const [xmttImage1Uri, setXmttImage1Uri] = useState<string | null>(null);
+  const [xmttImage1Base64, setXmttImage1Base64] = useState<string | null>(null);
+  const [xmttImage2Uri, setXmttImage2Uri] = useState<string | null>(null);
+  const [xmttImage2Base64, setXmttImage2Base64] = useState<string | null>(null);
+  const [xmttLocation, setXmttLocation] = useState<string>('');
+  const [xmttLocationLoading, setXmttLocationLoading] = useState<boolean>(false);
+  const [xmttLocationError, setXmttLocationError] = useState<string>('');
+
   // States cho Phân Công Tay
   const [manualType, setManualType] = useState<string>('TRIỂN KHAI');
   const [staffList, setStaffList] = useState<StaffOption[]>([]);
@@ -666,6 +745,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [tapDiemSearch, setTapDiemSearch] = useState<string>('');
   const [showTapDiemModal, setShowTapDiemModal] = useState<boolean>(false);
   const [loadingTapDiem, setLoadingTapDiem] = useState<boolean>(false);
+
+  // States cho Phối Hợp Thu Bill (2 tag: Clear Tín Hiệu & Cấp Lại Tín Hiệu)
+  const [billSubTab, setBillSubTab] = useState<'CLEAR_SIGNAL' | 'REISSUE_SIGNAL'>('CLEAR_SIGNAL');
 
   // States cho OSP và Tra Cứu 360 (UI-only)
   const [ospActionType, setOspActionType] = useState<string>('Điều chuyển OSP');
@@ -791,11 +873,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   // Chọn tab tác vụ và khởi tạo giá trị mặc định
   const openTaskTab = (tab: ActiveTab) => {
-    // Chỉ riêng tác vụ OSP yêu cầu quyền Admin
-    if (tab === 'OSP' && profile.role !== 'Admin') {
+    // Tác vụ OSP yêu cầu quyền Admin
+    if (tab === 'OSP' && String(profile.role || '').trim().toLowerCase() !== 'admin') {
       Alert.alert(
         'Quyền truy cập Admin',
         'Tác vụ "OSP" chỉ dành riêng cho tài khoản có quyền Quản trị viên (Admin).'
+      );
+      return;
+    }
+    if (!canExecuteTaskTab(tab, profile)) {
+      Alert.alert(
+        'Chưa được phân quyền',
+        `Chức danh "${profile.title || 'Chưa cập nhật'}" không có quyền truy cập mục này.`
       );
       return;
     }
@@ -807,6 +896,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     if (tab === 'BYPASS') setSelectedCause(CONFIG.BYPASS_CAUSE2_OPTIONS[0]);
     if (tab === 'CLEAR') setSelectedCause(CONFIG.CLEAR_CAUSE1_OPTIONS[0]);
     if (tab === 'MYBAE') setSelectedCause(CONFIG.MYBAE_CAUSE1_OPTIONS[0]);
+    if (tab === 'TKM_XMTT') {
+      setTkmTask('Triển Khai Mới');
+      setXmttImage1Uri(null);
+      setXmttImage1Base64(null);
+      setXmttImage2Uri(null);
+      setXmttImage2Base64(null);
+      setXmttLocation('');
+      setXmttLocationError('');
+      setXmttLocationLoading(false);
+    }
     if (tab === 'SPAM') {
       setSelectedCause(CONFIG.OPTIMIZE_CAUSE_OPTIONS[0]);
       setOptimizeChannelType('POOL');
@@ -817,6 +916,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       setSelectedTapDiem('');
       setSelectedPort(1);
       if (tapDiemList.length === 0) loadTapDiemList();
+    }
+    if (tab === 'BILL_COLLECTION') {
+      setBillSubTab('CLEAR_SIGNAL');
     }
     if (tab === 'OSP') setOspActionType('Điều chuyển OSP');
     setActiveTab(tab);
@@ -866,6 +968,97 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       }
     } catch {
       Alert.alert('Lỗi', 'Không thể mở trình chọn ảnh trên thiết bị.');
+    }
+  };
+
+  // Tự động lấy tọa độ GPS thiết bị cho Xác Minh Thông Tin (không cho phép chỉnh sửa)
+  const fetchXmttDeviceLocation = useCallback(async (): Promise<string> => {
+    setXmttLocationLoading(true);
+    setXmttLocationError('');
+    try {
+      const res = await getCurrentDeviceLocation();
+      if (res.ok && res.coords) {
+        setXmttLocation(res.coords);
+        setXmttLocationError('');
+        return res.coords;
+      }
+      setXmttLocation('');
+      setXmttLocationError(
+        res.error || 'Không thể tự động lấy vị trí GPS của thiết bị.'
+      );
+      return '';
+    } finally {
+      setXmttLocationLoading(false);
+    }
+  }, []);
+
+  // Tự động kích hoạt lấy Location ngay khi chọn tác vụ "Xác Minh Thông Tin"
+  useEffect(() => {
+    if (activeTab === 'TKM_XMTT' && tkmTask === 'Xác Minh Thông Tin') {
+      fetchXmttDeviceLocation();
+    } else if (activeTab === 'TKM_XMTT' && tkmTask === 'Triển Khai Mới') {
+      setXmttLocationError('');
+      setXmttLocationLoading(false);
+    }
+  }, [activeTab, tkmTask, fetchXmttDeviceLocation]);
+
+  // Chụp ảnh / chọn ảnh cho 2 ô XMTT (Ảnh 1: Nhà KHG, Ảnh 2: Biển Nhà / Trước Nhà Góc Rộng)
+  const handlePickXmttImage = async (slot: 1 | 2, fromCamera: boolean) => {
+    try {
+      if (fromCamera) {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          Alert.alert(
+            'Cần cấp quyền Camera',
+            'Vui lòng cho phép ứng dụng sử dụng Camera để chụp ảnh xác minh thông tin.'
+          );
+          return;
+        }
+      } else {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) {
+          Alert.alert(
+            'Cần cấp quyền Thư viện',
+            'Vui lòng cho phép ứng dụng truy cập Thư viện ảnh.'
+          );
+          return;
+        }
+      }
+
+      const result = fromCamera
+        ? await ImagePicker.launchCameraAsync({
+            mediaTypes: ['images'],
+            quality: 0.55,
+            base64: true,
+            exif: false,
+          })
+        : await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            quality: 0.55,
+            base64: true,
+            exif: false,
+          });
+
+      if (!result.canceled && result.assets && result.assets[0]) {
+        const asset = result.assets[0];
+        const dataUri = await normalizePickedImageToDataUri(asset, 1280, 0.72);
+        if (!dataUri) {
+          Alert.alert(
+            'Lỗi đọc hình ảnh',
+            'Không thể chuyển đổi hình ảnh đã chọn. Vui lòng chụp hoặc chọn lại ảnh khác.'
+          );
+          return;
+        }
+        if (slot === 1) {
+          setXmttImage1Uri(asset.uri || dataUri);
+          setXmttImage1Base64(dataUri);
+        } else {
+          setXmttImage2Uri(asset.uri || dataUri);
+          setXmttImage2Base64(dataUri);
+        }
+      }
+    } catch {
+      Alert.alert('Lỗi', 'Không thể mở Camera hoặc Thư viện ảnh trên thiết bị.');
     }
   };
 
@@ -919,17 +1112,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   // Gửi yêu cầu nghiệp vụ
   const handleSubmitTask = async () => {
+    if (!canExecuteTaskTab(activeTab, profile)) {
+      Alert.alert(
+        'Chưa được phân quyền',
+        `Chức danh "${profile.title || 'Chưa cập nhật'}" không có quyền thực hiện mục này.`
+      );
+      return;
+    }
     const cleanShd = shd.trim().toUpperCase();
-    if (activeTab !== 'RECALL_PORT' || recallSearchBy === 'SHD') {
-      if (!/^[A-Z0-9][A-Z0-9._\-\/]{3,29}$/.test(cleanShd)) {
-        Alert.alert(
-          'SHD không hợp lệ',
-          'Vui lòng nhập Số Hợp Đồng (SHD) hợp lệ (từ 4 đến 30 ký tự chữ/số).'
-        );
-        return;
-      }
-    } else {
-      // Cấp Port theo Tập Điểm & Port
+    if (!/^[A-Z0-9][A-Z0-9._\-\/]{3,29}$/.test(cleanShd)) {
+      Alert.alert(
+        'SHD không hợp lệ',
+        'Vui lòng nhập Số Hợp Đồng (SHD) hợp lệ (từ 4 đến 30 ký tự chữ/số).'
+      );
+      return;
+    }
+    if (activeTab === 'RECALL_PORT' && recallSearchBy === 'TAP_DIEM') {
+      // Cấp Port: bắt buộc thêm Tập Điểm & Port ngoài SHD
       if (!selectedTapDiem) {
         Alert.alert(
           'Chưa chọn Tập Điểm',
@@ -952,6 +1151,35 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         'Vui lòng chụp ảnh hoặc chọn ảnh minh chứng trước khi gửi Bypass NT Mỹ Bảo.'
       );
       return;
+    }
+
+    let resolvedXmttLocation = xmttLocation;
+    if (activeTab === 'TKM_XMTT' && tkmTask === 'Xác Minh Thông Tin') {
+      if (!xmttImage1Base64) {
+        Alert.alert(
+          'Thiếu Hình Ảnh 1',
+          'Vui lòng chụp hoặc chọn ảnh "Nhà KHG" trước khi gửi Xác Minh Thông Tin.'
+        );
+        return;
+      }
+      if (!xmttImage2Base64) {
+        Alert.alert(
+          'Thiếu Hình Ảnh 2',
+          'Vui lòng chụp hoặc chọn ảnh "Biển Nhà / Trước Nhà Góc Rộng" trước khi gửi Xác Minh Thông Tin.'
+        );
+        return;
+      }
+      if (!isValidLocationString(resolvedXmttLocation)) {
+        const freshLoc = await fetchXmttDeviceLocation();
+        if (!isValidLocationString(freshLoc)) {
+          Alert.alert(
+            'Chưa lấy được vị trí (Location)',
+            'Tác vụ Xác Minh Thông Tin yêu cầu tự động ghi nhận vị trí GPS của thiết bị. Vui lòng bật GPS, cấp quyền vị trí và thử lại.'
+          );
+          return;
+        }
+        resolvedXmttLocation = freshLoc;
+      }
     }
 
     if (activeTab === 'MANUAL' && !selectedStaff) {
@@ -980,14 +1208,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       }
     }
 
-    if (activeTab === 'RECALL_PORT' && selectedCause === 'Khác' && !otherCauseText.trim()) {
-      Alert.alert(
-        'Thiếu nội dung',
-        `Vui lòng điền rõ lý do nguyên nhân khác cho yêu cầu ${
-          recallSearchBy === 'TAP_DIEM' ? 'Cấp Port' : 'Thu Hồi Port'
-        }.`
-      );
-      return;
+    if (activeTab === 'RECALL_PORT' && selectedCause === 'Khác') {
+      const trimmedOther = otherCauseText.trim();
+      if (!trimmedOther) {
+        Alert.alert(
+          'Thiếu nội dung',
+          `Vui lòng điền rõ lý do nguyên nhân khác cho yêu cầu ${
+            recallSearchBy === 'TAP_DIEM' ? 'Cấp Port' : 'Thu Hồi Port'
+          }.`
+        );
+        return;
+      }
+      if (trimmedOther.length > 200) {
+        Alert.alert(
+          'Nội dung quá dài',
+          'Nội dung nguyên nhân khác tối đa 200 ký tự.'
+        );
+        return;
+      }
     }
 
     // Tác vụ OSP (UI-only dành riêng cho Admin)
@@ -1064,6 +1302,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           image: attachedImageBase64,
         };
         break;
+      case 'TKM_XMTT': {
+        const isXmtt = tkmTask === 'Xác Minh Thông Tin';
+        taskLabel = `Hoàn Tất TKM/XMTT (${tkmTask})`;
+        payload = {
+          ...payload,
+          action: 'tkmXmttSubmit',
+          task: tkmTask,
+          shd: cleanShd,
+          image1: isXmtt ? xmttImage1Base64 : '',
+          image2: isXmtt ? xmttImage2Base64 : '',
+          location: isXmtt ? resolvedXmttLocation : '',
+        };
+        break;
+      }
       case 'MANUAL':
         taskLabel = `Phân Công Tay (${manualType})`;
         payload = {
@@ -1119,12 +1371,31 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           ...payload,
           action: 'recallPortSubmit',
           searchBy: recallSearchBy,
-          shd: recallSearchBy === 'SHD' ? cleanShd : '',
+          task: taskLabel,
+          shd: cleanShd,
           tapDiem: recallSearchBy === 'TAP_DIEM' ? selectedTapDiem : '',
           port: recallSearchBy === 'TAP_DIEM' ? selectedPort : '',
           cause: finalCause,
           other: otherCauseText.trim(),
         };
+        break;
+      }
+      case 'BILL_COLLECTION': {
+        if (billSubTab === 'CLEAR_SIGNAL') {
+          taskLabel = 'Thu Bill • Clear Tín Hiệu';
+          payload = {
+            ...payload,
+            action: 'billClearSubmit',
+            shd: cleanShd,
+          };
+        } else {
+          taskLabel = 'Thu Bill • Cấp Lại Tín Hiệu';
+          payload = {
+            ...payload,
+            action: 'billReissueSubmit',
+            shd: cleanShd,
+          };
+        }
         break;
       }
     }
@@ -1133,9 +1404,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     setSubmitting(false);
 
     if (!res || res.ok === false) {
+      const rawMsg = String(res?.msg || '');
+      if (rawMsg.includes('Action không hợp lệ: bill')) {
+        Alert.alert(
+          'Cần cập nhật Code.gs',
+          'Apps Script chưa có phiên bản mới hỗ trợ Phối Hợp Thu Bill. Vui lòng dán nội dung backend/Code.gs lên Google Apps Script và chọn Deploy -> New version.'
+        );
+        return;
+      }
+      if (rawMsg.includes('Action không hợp lệ: tkmXmtt')) {
+        Alert.alert(
+          'Cần cập nhật Code.gs',
+          'Apps Script chưa có phiên bản mới hỗ trợ Hoàn Tất TKM/XMTT. Vui lòng dán nội dung backend/Code.gs lên Google Apps Script, chạy authorizeTkmXmttDrive() một lần để cấp quyền Drive và chọn Deploy -> New version.'
+        );
+        return;
+      }
       Alert.alert(
         'Lỗi gửi yêu cầu lên Sheet',
-        res?.msg ||
+        rawMsg ||
           'Không nhận được phản hồi xác nhận từ Google Sheet. Vui lòng kiểm tra kết nối mạng hoặc thử lại.'
       );
       return;
@@ -1175,15 +1461,27 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
     const displayIdentifier =
       activeTab === 'RECALL_PORT' && recallSearchBy === 'TAP_DIEM'
-        ? `${selectedTapDiem} (P.${selectedPort})`
+        ? `${cleanShd} • ${selectedTapDiem} (P.${selectedPort})`
         : cleanShd;
+
+    const recordedTaskType: TrackedRequest['taskType'] =
+      activeTab === 'BILL_COLLECTION'
+        ? billSubTab === 'CLEAR_SIGNAL'
+          ? 'BILL_CLEAR'
+          : 'BILL_REISSUE'
+        : (activeTab as any);
+
+    const initialPendingStatus =
+      activeTab === 'BILL_COLLECTION' || activeTab === 'RECALL_PORT'
+        ? 'Chưa xử lý'
+        : 'Chưa cập nhật';
 
     const newReq: TrackedRequest = {
       id: assignedId,
-      taskType: activeTab as any,
+      taskType: recordedTaskType,
       taskName: taskLabel,
       shd: displayIdentifier,
-      status: res?.resumed ? 'Đang theo dõi tiếp' : 'Chưa cập nhật',
+      status: res?.resumed ? 'Đang theo dõi tiếp' : initialPendingStatus,
       pending: true,
       createdAt: `${timeStr} • ${dateStr}`,
       dateStr,
@@ -1200,6 +1498,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     setSelectedPort(1);
     setAttachedImageBase64(null);
     setAttachedImageUri(null);
+    setXmttImage1Uri(null);
+    setXmttImage1Base64(null);
+    setXmttImage2Uri(null);
+    setXmttImage2Base64(null);
+    setXmttLocation('');
+    setXmttLocationError('');
 
     // Gửi thành công -> Tự chuyển ngay lập tức sang tab "Yêu cầu đã gửi"
     setActiveTab('HOME');
@@ -1326,21 +1630,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               )}
 
               {/* Chuông thông báo Giao / Nhận Việc */}
-              <TouchableOpacity
-                style={styles.notifBellBtn}
-                onPress={handleOpenNotifModal}
-                activeOpacity={0.8}
-                accessibilityLabel="Thông báo"
-              >
-                <Bell size={19} color="#FFFFFF" strokeWidth={2.2} />
-                {unreadNotifCount > 0 && (
-                  <View style={styles.notifBellBadge}>
-                    <Text style={styles.notifBellBadgeText}>
-                      {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
-                    </Text>
-                  </View>
-                )}
-              </TouchableOpacity>
+              {cardAccess.canSeeAssignWork && (
+                <TouchableOpacity
+                  style={styles.notifBellBtn}
+                  onPress={handleOpenNotifModal}
+                  activeOpacity={0.8}
+                  accessibilityLabel="Thông báo"
+                >
+                  <Bell size={19} color="#FFFFFF" strokeWidth={2.2} />
+                  {unreadNotifCount > 0 && (
+                    <View style={styles.notifBellBadge}>
+                      <Text style={styles.notifBellBadgeText}>
+                        {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+                      </Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              )}
             </View>
           </View>
 
@@ -1431,198 +1737,293 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <View style={styles.pageInner}>
             {activeTab === 'HOME' ? (
               <>
-                {/* Banner truy cập nhanh Giao / Nhận Việc */}
-                <TouchableOpacity
-                  style={styles.assignQuickBanner}
-                  activeOpacity={0.86}
-                  onPress={() => setMainTab(1)}
-                >
-                  <View style={styles.assignQuickIconBox}>
-                    <ClipboardCheck size={20} color="#FFFFFF" strokeWidth={2.3} />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.assignQuickTitle}>Giao / Nhận Việc</Text>
-                    <Text style={styles.assignQuickSub} numberOfLines={1}>
-                      {assignedActiveCount > 0
-                        ? `Bạn có ${assignedActiveCount} việc cần nhận hoặc đang xử lý`
-                        : 'Xem đầu việc được giao & cập nhật kết quả xử lý'}
-                    </Text>
-                  </View>
-                  {assignedActiveCount > 0 ? (
-                    <View style={styles.assignQuickBadge}>
-                      <Text style={styles.assignQuickBadgeText}>{assignedActiveCount}</Text>
-                    </View>
-                  ) : (
-                    <Ionicons name="chevron-forward" size={18} color="#0066FF" />
-                  )}
-                </TouchableOpacity>
-
-                <Text style={styles.sectionTitle}>DANH MỤC TÁC VỤ VẬN HÀNH</Text>
-
-                <View style={[styles.gridContainer, isCompactMobile && { gap: 8 }]}>
-                  {/* 1. Bypass Công Suất */}
+                {/* Banner truy cập nhanh Giao / Nhận Việc (chỉ hiển thị cho nhóm Kỹ thuật & Quản lý) */}
+                {cardAccess.canSeeAssignWork && (
                   <TouchableOpacity
-                    style={[
-                      styles.taskCard,
-                      isCompactMobile && styles.taskCardCompact,
-                      isWideWeb && styles.taskCardWide,
-                    ]}
-                    activeOpacity={0.85}
-                    onPress={() => openTaskTab('BYPASS')}
+                    style={styles.assignQuickBanner}
+                    activeOpacity={0.86}
+                    onPress={() => setMainTab(1)}
                   >
-                    <View style={[styles.taskIconBox, { backgroundColor: '#E0F2FE' }]}>
-                      <Zap size={24} color="#0284C7" strokeWidth={2.2} />
+                    <View style={styles.assignQuickIconBox}>
+                      <ClipboardCheck size={20} color="#FFFFFF" strokeWidth={2.3} />
                     </View>
-                    <Text style={styles.taskCardTitle}>Bypass Công Suất</Text>
-                  </TouchableOpacity>
-
-                  {/* 2. Bypass NT Mỹ Bảo */}
-                  <TouchableOpacity
-                    style={[
-                      styles.taskCard,
-                      isCompactMobile && styles.taskCardCompact,
-                      isWideWeb && styles.taskCardWide,
-                    ]}
-                    activeOpacity={0.85}
-                    onPress={() => openTaskTab('MYBAE')}
-                  >
-                    <View style={[styles.taskIconBox, { backgroundColor: '#F3E8FF' }]}>
-                      <Camera size={24} color="#7C3AED" strokeWidth={2.2} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.assignQuickTitle}>Giao / Nhận Việc</Text>
+                      <Text style={styles.assignQuickSub} numberOfLines={1}>
+                        {assignedActiveCount > 0
+                          ? `Bạn có ${assignedActiveCount} việc cần nhận hoặc đang xử lý`
+                          : 'Xem đầu việc được giao & cập nhật kết quả xử lý'}
+                      </Text>
                     </View>
-                    <Text style={styles.taskCardTitle}>Bypass NT Mỹ Bảo</Text>
-                    <Text style={styles.taskCardDesc}>
-                      Hệ thống tự đóng KTV chọn trường sẵn
-                    </Text>
-                  </TouchableOpacity>
-
-                  {/* 3. Phân Công Tay */}
-                  <TouchableOpacity
-                    style={[
-                      styles.taskCard,
-                      isCompactMobile && styles.taskCardCompact,
-                      isWideWeb && styles.taskCardWide,
-                    ]}
-                    activeOpacity={0.85}
-                    onPress={() => openTaskTab('MANUAL')}
-                  >
-                    <View style={[styles.taskIconBox, { backgroundColor: '#DCFCE7' }]}>
-                      <Users size={24} color="#16A34A" strokeWidth={2.2} />
-                    </View>
-                    <Text style={styles.taskCardTitle}>Phân Công Tay</Text>
-                  </TouchableOpacity>
-
-                  {/* 4. Tối Ưu Kênh Truyền */}
-                  <TouchableOpacity
-                    style={[
-                      styles.taskCard,
-                      isCompactMobile && styles.taskCardCompact,
-                      isWideWeb && styles.taskCardWide,
-                    ]}
-                    activeOpacity={0.85}
-                    onPress={() => openTaskTab('SPAM')}
-                  >
-                    <View style={[styles.taskIconBox, { backgroundColor: '#FFE4E6' }]}>
-                      <Rocket size={24} color="#E11D48" strokeWidth={2.2} />
-                    </View>
-                    <Text style={styles.taskCardTitle}>Tối Ưu Kênh Truyền</Text>
-                    <Text style={styles.taskCardDesc}>
-                      Pool / Bypass IPNAT / Deactive IP
-                    </Text>
-                  </TouchableOpacity>
-
-                  {/* 5. Reset MAC */}
-                  <TouchableOpacity
-                    style={[
-                      styles.taskCard,
-                      isCompactMobile && styles.taskCardCompact,
-                      isWideWeb && styles.taskCardWide,
-                    ]}
-                    activeOpacity={0.85}
-                    onPress={() => openTaskTab('RESETMAC')}
-                  >
-                    <View style={[styles.taskIconBox, { backgroundColor: '#E0E7FF' }]}>
-                      <RefreshCw size={24} color="#4F46E5" strokeWidth={2.2} />
-                    </View>
-                    <Text style={styles.taskCardTitle}>Reset MAC</Text>
-                  </TouchableOpacity>
-
-                  {/* 6. Thu/Cấp Port (Bình thường cho mọi nhân viên) */}
-                  <TouchableOpacity
-                    style={[
-                      styles.taskCard,
-                      isCompactMobile && styles.taskCardCompact,
-                      isWideWeb && styles.taskCardWide,
-                    ]}
-                    activeOpacity={0.85}
-                    onPress={() => openTaskTab('RECALL_PORT')}
-                  >
-                    <View style={[styles.taskIconBox, { backgroundColor: '#FEF3C7' }]}>
-                      <Network size={24} color="#D97706" strokeWidth={2.2} />
-                    </View>
-                    <Text style={styles.taskCardTitle}>Thu/Cấp Port</Text>
-                  </TouchableOpacity>
-
-                  {/* 7. OSP (Chỉ hiển thị với Quyền Admin, User thường ẩn đi) */}
-                  {profile.role === 'Admin' && (
-                    <TouchableOpacity
-                      style={[
-                        styles.taskCard,
-                        isCompactMobile && styles.taskCardCompact,
-                        isWideWeb && styles.taskCardWide,
-                      ]}
-                      activeOpacity={0.85}
-                      onPress={() => openTaskTab('OSP')}
-                    >
-                      <View style={styles.adminCardBadge}>
-                        <ShieldCheck size={11} color="#FFFFFF" strokeWidth={2.5} />
-                        <Text style={styles.adminCardBadgeText}>Admin</Text>
+                    {assignedActiveCount > 0 ? (
+                      <View style={styles.assignQuickBadge}>
+                        <Text style={styles.assignQuickBadgeText}>{assignedActiveCount}</Text>
                       </View>
-                      <View style={[styles.taskIconBox, { backgroundColor: '#FEE2E2' }]}>
-                        <Cpu size={24} color="#DC2626" strokeWidth={2.2} />
+                    ) : (
+                      <Ionicons name="chevron-forward" size={18} color="#0066FF" />
+                    )}
+                  </TouchableOpacity>
+                )}
+
+                {cardAccess.hasAnyCard && (
+                  <View style={styles.sectionHeaderRow}>
+                    <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
+                      DANH MỤC TÁC VỤ VẬN HÀNH
+                    </Text>
+                    {Boolean(profile.title) && (
+                      <View style={styles.titleRolePill}>
+                        <Text style={styles.titleRolePillText} numberOfLines={1}>
+                          {profile.title}
+                        </Text>
                       </View>
-                      <Text style={styles.taskCardTitle}>OSP</Text>
-                      <Text style={styles.taskCardDesc}>Dành riêng Admin</Text>
-                    </TouchableOpacity>
-                  )}
+                    )}
+                  </View>
+                )}
 
-                  {/* 8. Đo Mạng NetTools (Ping, Traceroute, Nslookup) — Card Tra Cứu 360 đã ẩn vì tích hợp vào NestSu */}
-                  <TouchableOpacity
-                    style={[
-                      styles.taskCard,
-                      isCompactMobile && styles.taskCardCompact,
-                      isWideWeb && styles.taskCardWide,
-                    ]}
-                    activeOpacity={0.85}
-                    onPress={() => openTaskTab('NET_TOOLS')}
-                  >
-                    <View style={[styles.taskIconBox, { backgroundColor: '#EFF6FF' }]}>
-                      <Activity size={24} color="#0072FF" strokeWidth={2.2} />
+                {!cardAccess.hasAnyCard ? (
+                  <View style={styles.emptyPermissionCard}>
+                    <View style={styles.emptyPermissionIconBox}>
+                      <ShieldCheck size={28} color="#64748B" strokeWidth={2.2} />
                     </View>
-                    <Text style={styles.taskCardTitle}>Kiểm Tra Mạng</Text>
-                    <Text style={styles.taskCardDesc}>
-                      Ping / Trace / DNS
+                    <Text style={styles.emptyPermissionTitle}>
+                      {profile.title
+                        ? 'Chưa có danh mục tác vụ cho chức danh này'
+                        : 'Tài khoản chưa có Chức danh'}
                     </Text>
-                  </TouchableOpacity>
+                    <Text style={styles.emptyPermissionDesc}>
+                      Chức danh hiện tại:{' '}
+                      <Text style={{ fontWeight: '800', color: '#0F172A' }}>
+                        {profile.title || 'Trống'}
+                      </Text>
+                      .{'\n'}Liên hệ Quản trị viên để cập nhật cột Chức danh. Bạn vẫn có thể sử dụng Trợ lý NESTSU ở góc màn hình.
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={[styles.gridContainer, isCompactMobile && { gap: 8 }]}>
+                    {/* Nhóm 6 Card Kỹ thuật đầu */}
+                    {cardAccess.canSeeTechCards && (
+                      <>
+                        {/* 1. Bypass Công Suất */}
+                        <TouchableOpacity
+                          style={[
+                            styles.taskCard,
+                            isCompactMobile && styles.taskCardCompact,
+                            isWideWeb && styles.taskCardWide,
+                          ]}
+                          activeOpacity={0.85}
+                          onPress={() => openTaskTab('BYPASS')}
+                        >
+                          <View style={[styles.taskIconBox, { backgroundColor: '#E0F2FE' }]}>
+                            <Zap size={24} color="#0284C7" strokeWidth={2.2} />
+                          </View>
+                          <Text style={styles.taskCardTitle}>Bypass Công Suất</Text>
+                        </TouchableOpacity>
 
-                  {/* 9. Hỗ trợ triển khai (Báo cáo giao dịch & nhân sự hỗ trợ) */}
-                  <TouchableOpacity
-                    style={[
-                      styles.taskCard,
-                      isCompactMobile && styles.taskCardCompact,
-                      isWideWeb && styles.taskCardWide,
-                    ]}
-                    activeOpacity={0.85}
-                    onPress={() => openTaskTab('DEPLOY_SUPPORT')}
-                  >
-                    <View style={[styles.taskIconBox, { backgroundColor: '#ECFDF5' }]}>
-                      <Wrench size={24} color="#059669" strokeWidth={2.2} />
-                    </View>
-                    <Text style={styles.taskCardTitle}>Hỗ trợ triển khai</Text>
-                    <Text style={styles.taskCardDesc}>
-                      Nhập hỗ trợ & tính tạm tính
-                    </Text>
-                  </TouchableOpacity>
-                </View>
+                        {/* 2. Hoàn Tất TKM/XMTT (thay thế card Bypass NT Mỹ Bảo) */}
+                        <TouchableOpacity
+                          style={[
+                            styles.taskCard,
+                            isCompactMobile && styles.taskCardCompact,
+                            isWideWeb && styles.taskCardWide,
+                          ]}
+                          activeOpacity={0.85}
+                          onPress={() => openTaskTab('TKM_XMTT')}
+                        >
+                          <View style={[styles.taskIconBox, { backgroundColor: '#F3E8FF' }]}>
+                            <Camera size={24} color="#7C3AED" strokeWidth={2.2} />
+                          </View>
+                          <Text style={styles.taskCardTitle}>Hoàn Tất TKM/XMTT</Text>
+                          <Text style={styles.taskCardDesc}>
+                            Triển Khai Mới / Xác Minh Thông Tin
+                          </Text>
+                        </TouchableOpacity>
+
+                        {/* 3. Phân Công Tay */}
+                        <TouchableOpacity
+                          style={[
+                            styles.taskCard,
+                            isCompactMobile && styles.taskCardCompact,
+                            isWideWeb && styles.taskCardWide,
+                          ]}
+                          activeOpacity={0.85}
+                          onPress={() => openTaskTab('MANUAL')}
+                        >
+                          <View style={[styles.taskIconBox, { backgroundColor: '#DCFCE7' }]}>
+                            <Users size={24} color="#16A34A" strokeWidth={2.2} />
+                          </View>
+                          <Text style={styles.taskCardTitle}>Phân Công Tay</Text>
+                        </TouchableOpacity>
+
+                        {/* 4. Tối Ưu Kênh Truyền */}
+                        <TouchableOpacity
+                          style={[
+                            styles.taskCard,
+                            isCompactMobile && styles.taskCardCompact,
+                            isWideWeb && styles.taskCardWide,
+                          ]}
+                          activeOpacity={0.85}
+                          onPress={() => openTaskTab('SPAM')}
+                        >
+                          <View style={[styles.taskIconBox, { backgroundColor: '#FFE4E6' }]}>
+                            <Rocket size={24} color="#E11D48" strokeWidth={2.2} />
+                          </View>
+                          <Text style={styles.taskCardTitle}>Tối Ưu Kênh Truyền</Text>
+                          <Text style={styles.taskCardDesc}>
+                            Pool / Bypass IPNAT / Deactive IP
+                          </Text>
+                        </TouchableOpacity>
+
+                        {/* 5. Reset MAC */}
+                        <TouchableOpacity
+                          style={[
+                            styles.taskCard,
+                            isCompactMobile && styles.taskCardCompact,
+                            isWideWeb && styles.taskCardWide,
+                          ]}
+                          activeOpacity={0.85}
+                          onPress={() => openTaskTab('RESETMAC')}
+                        >
+                          <View style={[styles.taskIconBox, { backgroundColor: '#E0E7FF' }]}>
+                            <RefreshCw size={24} color="#4F46E5" strokeWidth={2.2} />
+                          </View>
+                          <Text style={styles.taskCardTitle}>Reset MAC</Text>
+                        </TouchableOpacity>
+
+                        {/* 6. Thu/Cấp Port */}
+                        <TouchableOpacity
+                          style={[
+                            styles.taskCard,
+                            isCompactMobile && styles.taskCardCompact,
+                            isWideWeb && styles.taskCardWide,
+                          ]}
+                          activeOpacity={0.85}
+                          onPress={() => openTaskTab('RECALL_PORT')}
+                        >
+                          <View style={[styles.taskIconBox, { backgroundColor: '#FEF3C7' }]}>
+                            <Network size={24} color="#D97706" strokeWidth={2.2} />
+                          </View>
+                          <Text style={styles.taskCardTitle}>Thu/Cấp Port</Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
+
+                    {/* Phối Hợp Thu Bill (Clear Tín Hiệu / Cấp Lại Tín Hiệu) */}
+                    {cardAccess.canSeeBillCollection && (
+                      <TouchableOpacity
+                        style={[
+                          styles.taskCard,
+                          isCompactMobile && styles.taskCardCompact,
+                          isWideWeb && styles.taskCardWide,
+                        ]}
+                        activeOpacity={0.85}
+                        onPress={() => openTaskTab('BILL_COLLECTION')}
+                      >
+                        <View style={[styles.taskIconBox, { backgroundColor: '#D1FAE5' }]}>
+                          <CreditCard size={24} color="#059669" strokeWidth={2.2} />
+                        </View>
+                        <Text style={styles.taskCardTitle}>Phối Hợp Thu Bill</Text>
+                        <Text style={styles.taskCardDesc}>
+                          Clear Tín Hiệu / Cấp Lại Tín Hiệu
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+
+                    {/* Phối Hợp SOS (Đang phát triển) */}
+                    {cardAccess.canSeeSos && (
+                      <TouchableOpacity
+                        style={[
+                          styles.taskCard,
+                          isCompactMobile && styles.taskCardCompact,
+                          isWideWeb && styles.taskCardWide,
+                        ]}
+                        activeOpacity={0.85}
+                        onPress={() => {
+                          Alert.alert(
+                            'Tính năng đang phát triển',
+                            'Chức năng Phối Hợp SOS đang được hoàn thiện và sẽ sớm ra mắt trong bản cập nhật tới!'
+                          );
+                        }}
+                      >
+                        <View style={styles.devBadge}>
+                          <Text style={styles.devBadgeText}>Đang phát triển</Text>
+                        </View>
+                        <View style={[styles.taskIconBox, { backgroundColor: '#FFEDD5' }]}>
+                          <AlertCircle size={24} color="#EA580C" strokeWidth={2.2} />
+                        </View>
+                        <Text style={styles.taskCardTitle}>Phối Hợp SOS</Text>
+                        <Text style={[styles.taskCardDesc, { color: '#D97706', fontWeight: '700' }]}>
+                          Đang phát triển
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+
+                    {/* OSP (Chỉ hiển thị với Quyền Admin) */}
+                    {cardAccess.canSeeOsp && (
+                      <TouchableOpacity
+                        style={[
+                          styles.taskCard,
+                          isCompactMobile && styles.taskCardCompact,
+                          isWideWeb && styles.taskCardWide,
+                        ]}
+                        activeOpacity={0.85}
+                        onPress={() => openTaskTab('OSP')}
+                      >
+                        <View style={styles.adminCardBadge}>
+                          <ShieldCheck size={11} color="#FFFFFF" strokeWidth={2.5} />
+                          <Text style={styles.adminCardBadgeText}>Admin</Text>
+                        </View>
+                        <View style={[styles.taskIconBox, { backgroundColor: '#FEE2E2' }]}>
+                          <Cpu size={24} color="#DC2626" strokeWidth={2.2} />
+                        </View>
+                        <Text style={styles.taskCardTitle}>OSP</Text>
+                        <Text style={styles.taskCardDesc}>Dành riêng Admin</Text>
+                      </TouchableOpacity>
+                    )}
+
+                    {/* Nhóm Card Kỹ thuật bổ sung — Card Tra Cứu 360 đã ẩn vì tích hợp vào NestSu */}
+                    {cardAccess.canSeeTechCards && (
+                      <>
+                        {/* Đo Mạng NetTools (Ping, Traceroute, Nslookup) */}
+                        <TouchableOpacity
+                          style={[
+                            styles.taskCard,
+                            isCompactMobile && styles.taskCardCompact,
+                            isWideWeb && styles.taskCardWide,
+                          ]}
+                          activeOpacity={0.85}
+                          onPress={() => openTaskTab('NET_TOOLS')}
+                        >
+                          <View style={[styles.taskIconBox, { backgroundColor: '#EFF6FF' }]}>
+                            <Activity size={24} color="#0072FF" strokeWidth={2.2} />
+                          </View>
+                          <Text style={styles.taskCardTitle}>Kiểm Tra Mạng</Text>
+                          <Text style={styles.taskCardDesc}>
+                            Ping / Trace / DNS
+                          </Text>
+                        </TouchableOpacity>
+
+                        {/* Hỗ trợ triển khai (nhập trực tiếp & lịch sử tạm tính) */}
+                        <TouchableOpacity
+                          style={[
+                            styles.taskCard,
+                            isCompactMobile && styles.taskCardCompact,
+                            isWideWeb && styles.taskCardWide,
+                          ]}
+                          activeOpacity={0.85}
+                          onPress={() => openTaskTab('DEPLOY_SUPPORT')}
+                        >
+                          <View style={[styles.taskIconBox, { backgroundColor: '#ECFDF5' }]}>
+                            <Wrench size={24} color="#059669" strokeWidth={2.2} />
+                          </View>
+                          <Text style={styles.taskCardTitle}>Hỗ trợ triển khai</Text>
+                          <Text style={styles.taskCardDesc}>
+                            Nhập hỗ trợ & tính tạm tính
+                          </Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
+                  </View>
+                )}
 
 
               </>
@@ -1641,15 +2042,139 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   {activeTab === 'BYPASS' && 'Yêu cầu Bypass Công Suất'}
                   {activeTab === 'CLEAR' && 'Yêu cầu Clear Cls có SR'}
                   {activeTab === 'MYBAE' && 'Yêu cầu Bypass NT Mỹ Bảo'}
+                  {activeTab === 'TKM_XMTT' && 'Hoàn Tất TKM/XMTT'}
                   {activeTab === 'MANUAL' && 'Yêu cầu Phân Công Tay'}
                   {activeTab === 'SPAM' && 'Yêu cầu Tối Ưu Kênh Truyền'}
                   {activeTab === 'RESETMAC' && 'Yêu cầu Reset MAC'}
                   {activeTab === 'RECALL_PORT' && 'Yêu cầu Thu/Cấp Port'}
+                  {activeTab === 'BILL_COLLECTION' && 'Phối Hợp Thu Bill'}
                   {activeTab === 'OSP' && 'Tác vụ OSP (Quyền Admin)'}
                   {activeTab === 'SEARCH_360' && 'Tra Cứu 360 (TSTC / Hợp Đồng)'}
                 </Text>
 
-                {/* Chọn loại yêu cầu cho Thu/Cấp Port: Thu Hồi Port (theo SHD) hoặc Cấp Port (theo Tập Điểm & Port) */}
+                {/* 1. Chọn Tác Vụ cho Hoàn Tất TKM/XMTT: Triển Khai Mới / Xác Minh Thông Tin */}
+                {activeTab === 'TKM_XMTT' && (
+                  <View style={{ marginBottom: 6 }}>
+                    <Text style={styles.fieldLabel}>1. TÁC VỤ *</Text>
+                    <View style={styles.tkmTaskRow}>
+                      {CONFIG.TKM_XMTT_TASK_OPTIONS.map((opt) => {
+                        const isSelected = tkmTask === opt;
+                        const isXmttOpt = opt === 'Xác Minh Thông Tin';
+                        return (
+                          <TouchableOpacity
+                            key={opt}
+                            activeOpacity={0.85}
+                            onPress={() => setTkmTask(opt)}
+                            style={[
+                              styles.tkmTaskBtn,
+                              isSelected &&
+                                (isXmttOpt
+                                  ? styles.tkmTaskBtnXmttActive
+                                  : styles.tkmTaskBtnTkmActive),
+                            ]}
+                          >
+                            <Ionicons
+                              name={
+                                isSelected ? 'radio-button-on' : 'radio-button-off'
+                              }
+                              size={16}
+                              color={isSelected ? '#FFFFFF' : '#64748B'}
+                            />
+                            <Text
+                              style={[
+                                styles.tkmTaskBtnText,
+                                isSelected && styles.tkmTaskBtnTextActive,
+                              ]}
+                              numberOfLines={2}
+                            >
+                              {opt}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )}
+
+                {/* 2 Tag chuyển đổi cho Phối Hợp Thu Bill: Clear Tín Hiệu & Cấp Lại Tín Hiệu */}
+                {activeTab === 'BILL_COLLECTION' && (
+                  <View style={{ marginBottom: 14 }}>
+                    <Text style={styles.fieldLabel}>CHỌN NGHIỆP VỤ PHỐI HỢP *</Text>
+                    <View style={styles.billTagRow}>
+                      <TouchableOpacity
+                        activeOpacity={0.85}
+                        onPress={() => setBillSubTab('CLEAR_SIGNAL')}
+                        style={[
+                          styles.billTagBtn,
+                          billSubTab === 'CLEAR_SIGNAL' && styles.billTagBtnClearActive,
+                        ]}
+                      >
+                        <Zap
+                          size={16}
+                          color={billSubTab === 'CLEAR_SIGNAL' ? '#FFFFFF' : '#059669'}
+                          strokeWidth={2.2}
+                        />
+                        <Text
+                          style={[
+                            styles.billTagText,
+                            billSubTab === 'CLEAR_SIGNAL' && styles.billTagTextActive,
+                          ]}
+                        >
+                          Clear Tín Hiệu
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        activeOpacity={0.85}
+                        onPress={() => setBillSubTab('REISSUE_SIGNAL')}
+                        style={[
+                          styles.billTagBtn,
+                          billSubTab === 'REISSUE_SIGNAL' && styles.billTagBtnReissueActive,
+                        ]}
+                      >
+                        <RefreshCw
+                          size={16}
+                          color={billSubTab === 'REISSUE_SIGNAL' ? '#FFFFFF' : '#0284C7'}
+                          strokeWidth={2.2}
+                        />
+                        <Text
+                          style={[
+                            styles.billTagText,
+                            billSubTab === 'REISSUE_SIGNAL' && styles.billTagTextActive,
+                          ]}
+                        >
+                          Cấp Lại Tín Hiệu
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.billInfoBanner,
+                        billSubTab === 'REISSUE_SIGNAL' && styles.billInfoBannerBlue,
+                      ]}
+                    >
+                      <Ionicons
+                        name="information-circle"
+                        size={17}
+                        color={billSubTab === 'CLEAR_SIGNAL' ? '#047857' : '#0369A1'}
+                        style={{ marginTop: 1 }}
+                      />
+                      <Text
+                        style={[
+                          styles.billInfoBannerText,
+                          billSubTab === 'REISSUE_SIGNAL' && { color: '#0C4A6E' },
+                        ]}
+                      >
+                        {billSubTab === 'CLEAR_SIGNAL'
+                          ? 'Ghi nhận yêu cầu Clear Tín Hiệu kèm tự động sinh địa chỉ MAC ngẫu nhiên lên hệ thống.'
+                          : 'Cấp lại tín hiệu cho Số Hợp Đồng (SHD) đã thực hiện bên Clear Tín Hiệu trước đó.'}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+
+                {/* Chọn loại yêu cầu cho Thu/Cấp Port: Thu Hồi Port (SHD) hoặc Cấp Port (SHD + Tập Điểm & Port) */}
                 {activeTab === 'RECALL_PORT' && (
                   <View style={{ marginBottom: 12 }}>
                     <Text style={styles.fieldLabel}>CHỌN LOẠI YÊU CẦU *</Text>
@@ -1659,7 +2184,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                           styles.recallModeBtn,
                           recallSearchBy === 'SHD' && styles.recallModeBtnActive,
                         ]}
-                        onPress={() => setRecallSearchBy('SHD')}
+                        onPress={() => {
+                          if (recallSearchBy !== 'SHD') {
+                            setRecallSearchBy('SHD');
+                            setSelectedCause(CONFIG.RECALL_PORT_CAUSE_OPTIONS[0]);
+                            setOtherCauseText('');
+                          }
+                        }}
                       >
                         <Ionicons
                           name={
@@ -1685,7 +2216,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                           styles.recallModeBtn,
                           recallSearchBy === 'TAP_DIEM' && styles.recallModeBtnActive,
                         ]}
-                        onPress={() => setRecallSearchBy('TAP_DIEM')}
+                        onPress={() => {
+                          if (recallSearchBy !== 'TAP_DIEM') {
+                            setRecallSearchBy('TAP_DIEM');
+                            setSelectedCause(CONFIG.CAP_PORT_CAUSE_OPTIONS[0]);
+                            setOtherCauseText('');
+                            if (tapDiemList.length === 0) loadTapDiemList();
+                          }
+                        }}
                       >
                         <Ionicons
                           name={
@@ -1709,38 +2247,39 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   </View>
                 )}
 
-                {/* Ô nhập Số Hợp Đồng (SHD) / Port / TSTC - ẨN KHI THU HỒI THEO TẬP ĐIỂM */}
-                {!(activeTab === 'RECALL_PORT' && recallSearchBy === 'TAP_DIEM') && (
-                  <>
-                    <Text style={styles.fieldLabel}>
-                      {activeTab === 'SEARCH_360'
+                {/* Ô nhập Số Hợp Đồng (SHD) / Port / TSTC - Hiển thị cho cả Thu Hồi Port và Cấp Port (tự ghi hoa) */}
+                <>
+                  <Text style={styles.fieldLabel}>
+                    {activeTab === 'SEARCH_360'
+                      ? search360Type === 'TSTC'
+                        ? 'MÃ TSTC *'
+                        : 'SỐ HỢP ĐỒNG (SHD) *'
+                      : activeTab === 'OSP'
+                      ? 'MÃ OSP / SỐ HỢP ĐỒNG *'
+                      : activeTab === 'TKM_XMTT'
+                      ? '2. SỐ HỢP ĐỒNG (SHD) *'
+                      : 'SỐ HỢP ĐỒNG (SHD) *'}
+                  </Text>
+                  <TextInput
+                    style={styles.textInputField}
+                    placeholder={
+                      activeTab === 'SEARCH_360'
                         ? search360Type === 'TSTC'
-                          ? 'MÃ TSTC *'
-                          : 'SỐ HỢP ĐỒNG (SHD) *'
-                        : activeTab === 'OSP'
-                        ? 'MÃ OSP / SỐ HỢP ĐỒNG *'
-                        : 'SỐ HỢP ĐỒNG (SHD) *'}
-                    </Text>
-                    <TextInput
-                      style={styles.textInputField}
-                      placeholder={
-                        activeTab === 'SEARCH_360'
-                          ? search360Type === 'TSTC'
-                            ? 'Nhập mã TSTC...'
-                            : 'Nhập mã hợp đồng (VD: SGH123456)...'
-                          : activeTab === 'OSP'
-                          ? 'Nhập mã OSP hoặc số HĐ...'
+                          ? 'Nhập mã TSTC...'
                           : 'Nhập mã hợp đồng (VD: SGH123456)...'
-                      }
-                      placeholderTextColor="#94A3B8"
-                      autoCapitalize="characters"
-                      value={shd}
-                      onChangeText={(text) => setShd(text.toUpperCase())}
-                    />
-                  </>
-                )}
+                        : activeTab === 'OSP'
+                        ? 'Nhập mã OSP hoặc số HĐ...'
+                        : 'Nhập mã hợp đồng (VD: SGH123456)...'
+                    }
+                    placeholderTextColor="#94A3B8"
+                    autoCapitalize="characters"
+                    autoCorrect={false}
+                    value={shd}
+                    onChangeText={(text) => setShd(text.toUpperCase())}
+                  />
+                </>
 
-                {/* Khi THU HỒI PORT theo Tập Điểm & Port */}
+                {/* Khi CẤP PORT: chọn thêm Tập Điểm & Port */}
                 {activeTab === 'RECALL_PORT' && recallSearchBy === 'TAP_DIEM' && (
                   <>
                     <Text style={styles.fieldLabel}>TẬP ĐIỂM *</Text>
@@ -1843,6 +2382,201 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         <Text style={styles.radioOptionText}>{opt}</Text>
                       </TouchableOpacity>
                     ))}
+                  </>
+                )}
+
+                {/* Giao diện Hoàn Tất TKM/XMTT: chỉ hiện 2 ô chụp ảnh & Location tự động khi chọn "Xác Minh Thông Tin" */}
+                {activeTab === 'TKM_XMTT' && tkmTask === 'Xác Minh Thông Tin' && (
+                  <>
+                    {/* Ô chụp ảnh 1: Nhà KHG */}
+                    <View style={styles.xmttPhotoCard}>
+                      <View style={styles.xmttPhotoHeader}>
+                        <View style={styles.xmttPhotoIndexBadge}>
+                          <Text style={styles.xmttPhotoIndexText}>1</Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.xmttPhotoLabel}>Nhà KHG *</Text>
+                          <Text style={styles.xmttPhotoSub}>
+                            Hình Ảnh 1 • Chụp ảnh nhà khách hàng
+                          </Text>
+                        </View>
+                        {Boolean(xmttImage1Base64) && (
+                          <View style={styles.xmttPhotoDoneBadge}>
+                            <Ionicons name="checkmark-circle" size={14} color="#15803D" />
+                            <Text style={styles.xmttPhotoDoneText}>Đã chọn</Text>
+                          </View>
+                        )}
+                      </View>
+
+                      <View style={styles.imageActionRow}>
+                        <TouchableOpacity
+                          style={styles.imagePickBtn}
+                          activeOpacity={0.8}
+                          onPress={() => handlePickXmttImage(1, true)}
+                        >
+                          <Ionicons name="camera" size={19} color="#0072FF" />
+                          <Text style={styles.imagePickBtnText}>Chụp ảnh</Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={styles.imagePickBtn}
+                          activeOpacity={0.8}
+                          onPress={() => handlePickXmttImage(1, false)}
+                        >
+                          <Ionicons name="images" size={19} color="#6C3CE9" />
+                          <Text style={[styles.imagePickBtnText, { color: '#6C3CE9' }]}>
+                            Thư viện
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {xmttImage1Uri && (
+                        <View style={styles.previewImageContainer}>
+                          <Image
+                            source={{ uri: xmttImage1Uri }}
+                            style={styles.previewImage}
+                            resizeMode="cover"
+                          />
+                          <TouchableOpacity
+                            style={styles.removeImgBtn}
+                            onPress={() => {
+                              setXmttImage1Uri(null);
+                              setXmttImage1Base64(null);
+                            }}
+                          >
+                            <Ionicons name="close-circle" size={24} color="#EF4444" />
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
+
+                    {/* Ô chụp ảnh 2: Biển Nhà / Trước Nhà Góc Rộng */}
+                    <View style={styles.xmttPhotoCard}>
+                      <View style={styles.xmttPhotoHeader}>
+                        <View style={[styles.xmttPhotoIndexBadge, { backgroundColor: '#7C3AED' }]}>
+                          <Text style={styles.xmttPhotoIndexText}>2</Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.xmttPhotoLabel}>
+                            Biển Nhà / Trước Nhà Góc Rộng *
+                          </Text>
+                          <Text style={styles.xmttPhotoSub}>
+                            Hình Ảnh 2 • Chụp biển số nhà hoặc trước nhà góc rộng
+                          </Text>
+                        </View>
+                        {Boolean(xmttImage2Base64) && (
+                          <View style={styles.xmttPhotoDoneBadge}>
+                            <Ionicons name="checkmark-circle" size={14} color="#15803D" />
+                            <Text style={styles.xmttPhotoDoneText}>Đã chọn</Text>
+                          </View>
+                        )}
+                      </View>
+
+                      <View style={styles.imageActionRow}>
+                        <TouchableOpacity
+                          style={styles.imagePickBtn}
+                          activeOpacity={0.8}
+                          onPress={() => handlePickXmttImage(2, true)}
+                        >
+                          <Ionicons name="camera" size={19} color="#0072FF" />
+                          <Text style={styles.imagePickBtnText}>Chụp ảnh</Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={styles.imagePickBtn}
+                          activeOpacity={0.8}
+                          onPress={() => handlePickXmttImage(2, false)}
+                        >
+                          <Ionicons name="images" size={19} color="#6C3CE9" />
+                          <Text style={[styles.imagePickBtnText, { color: '#6C3CE9' }]}>
+                            Thư viện
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {xmttImage2Uri && (
+                        <View style={styles.previewImageContainer}>
+                          <Image
+                            source={{ uri: xmttImage2Uri }}
+                            style={styles.previewImage}
+                            resizeMode="cover"
+                          />
+                          <TouchableOpacity
+                            style={styles.removeImgBtn}
+                            onPress={() => {
+                              setXmttImage2Uri(null);
+                              setXmttImage2Base64(null);
+                            }}
+                          >
+                            <Ionicons name="close-circle" size={24} color="#EF4444" />
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
+
+                    {/* Ô Location: Khóa không cho chỉnh sửa, tự động lấy tọa độ GPS thiết bị */}
+                    <View style={styles.xmttLocationSection}>
+                      <View style={styles.xmttLocationHeaderRow}>
+                        <Text style={[styles.fieldLabel, { marginTop: 0, marginBottom: 0, flexShrink: 1 }]}>
+                          LOCATION (TỰ ĐỘNG THEO THIẾT BỊ) *
+                        </Text>
+                        <View style={styles.xmttLockPill}>
+                          <Lock size={11} color="#64748B" strokeWidth={2.4} />
+                          <Text style={styles.xmttLockPillText}>Không chỉnh sửa</Text>
+                        </View>
+                      </View>
+
+                      <View
+                        style={[
+                          styles.xmttLocationBox,
+                          Boolean(xmttLocationError) && styles.xmttLocationBoxError,
+                        ]}
+                      >
+                        {xmttLocationLoading ? (
+                          <View style={styles.xmttLocationValueRow}>
+                            <ActivityIndicator size="small" color="#7C3AED" />
+                            <Text style={styles.xmttLocationMutedText}>
+                              Đang tự động lấy tọa độ GPS hiện tại...
+                            </Text>
+                          </View>
+                        ) : xmttLocation ? (
+                          <View style={styles.xmttLocationValueRow}>
+                            <MapPin size={17} color="#7C3AED" strokeWidth={2.2} />
+                            <Text style={styles.xmttLocationCoordsText} numberOfLines={1}>
+                              {xmttLocation}
+                            </Text>
+                            <TouchableOpacity
+                              style={styles.xmttRetryGpsIconBtn}
+                              onPress={fetchXmttDeviceLocation}
+                              activeOpacity={0.7}
+                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            >
+                              <RefreshCw size={14} color="#475569" strokeWidth={2.2} />
+                            </TouchableOpacity>
+                          </View>
+                        ) : (
+                          <View style={styles.xmttLocationErrorCol}>
+                            <View style={styles.xmttLocationValueRow}>
+                              <AlertCircle size={17} color="#DC2626" strokeWidth={2.2} />
+                              <Text style={styles.xmttLocationErrorText}>
+                                {xmttLocationError ||
+                                  'Chưa lấy được vị trí GPS của thiết bị.'}
+                              </Text>
+                            </View>
+                            <TouchableOpacity
+                              style={styles.xmttRetryGpsBtn}
+                              onPress={fetchXmttDeviceLocation}
+                              activeOpacity={0.8}
+                            >
+                              <RefreshCw size={14} color="#7C3AED" strokeWidth={2.3} />
+                              <Text style={styles.xmttRetryGpsBtnText}>
+                                Thử lấy lại GPS tự động
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
+                      </View>
+                    </View>
                   </>
                 )}
 
@@ -2060,11 +2794,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   </>
                 )}
 
-                {/* Lựa chọn cho THU HỒI PORT */}
+                {/* Lựa chọn Nguyên nhân cho THU HỒI PORT & CẤP PORT */}
                 {activeTab === 'RECALL_PORT' && (
                   <>
                     <Text style={styles.fieldLabel}>CHỌN NGUYÊN NHÂN 1 *</Text>
-                    {CONFIG.RECALL_PORT_CAUSE_OPTIONS.map((opt) => (
+                    {(recallSearchBy === 'TAP_DIEM'
+                      ? CONFIG.CAP_PORT_CAUSE_OPTIONS
+                      : CONFIG.RECALL_PORT_CAUSE_OPTIONS
+                    ).map((opt) => (
                       <TouchableOpacity
                         key={opt}
                         style={[
@@ -2099,6 +2836,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                               : 'Điền rõ lý do thu hồi port...'
                           }
                           placeholderTextColor="#94A3B8"
+                          maxLength={200}
                           value={otherCauseText}
                           onChangeText={setOtherCauseText}
                         />
@@ -2711,62 +3449,102 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         />
       )}
 
-      {/* ===== Thanh Tab dưới (Material Design) ===== */}
-      <BottomNavigation.Bar
-        compact={winWidth < 480}
-        navigationState={{
-          index: mainTab,
-          routes: [
-            { key: 'work', title: 'Công việc', focusedIcon: 'briefcase', unfocusedIcon: 'briefcase-outline' },
-            {
-              key: 'assigned',
-              title: 'Nhận việc',
-              focusedIcon: 'clipboard-check',
-              unfocusedIcon: 'clipboard-check-outline',
-              badge: assignedActiveCount || undefined,
-            },
-            {
-              key: 'requests',
-              title: 'Yêu cầu',
-              focusedIcon: 'clipboard-text-clock',
-              unfocusedIcon: 'clipboard-text-clock-outline',
-              badge: history.filter((h) => h.pending).length || undefined,
-            },
-            { key: 'schedule', title: 'Lịch trực', focusedIcon: 'calendar-month', unfocusedIcon: 'calendar-month-outline' },
-            { key: 'user', title: 'User', focusedIcon: 'account-circle', unfocusedIcon: 'account-circle-outline' },
-          ],
-        }}
-        renderIcon={({ route, focused, color }) => {
-          const iconSize = isCompactMobile ? 20 : 22;
-          if (route.key === 'work') {
-            return <Briefcase size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
-          } else if (route.key === 'assigned') {
-            return <ClipboardCheck size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
-          } else if (route.key === 'requests') {
-            return <FileCheck size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
-          } else if (route.key === 'schedule') {
-            return <Calendar size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
-          } else if (route.key === 'user') {
-            return <User size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
-          }
-          return <Briefcase size={iconSize} color={color} strokeWidth={2} />;
-        }}
-        onTabPress={({ route }) => {
-          const idx = ['work', 'assigned', 'requests', 'schedule', 'user'].indexOf(route.key);
-          if (idx === 0 && mainTab === 0) setActiveTab('HOME');
-          setMainTab(idx);
-          if (idx === 1) void refreshAssignmentsAndNotifs(false);
-          if (idx === 2) reloadAllStatuses(true);
-        }}
-        activeColor="#0072FF"
-        inactiveColor="#64748B"
-        style={{
-          backgroundColor: '#FFFFFF',
-          borderTopWidth: 1,
-          borderTopColor: '#E2E8F0',
-          flexShrink: 0,
-        }}
-      />
+      {/* ===== Thanh Tab dưới (Material Design — lọc theo phân quyền Chức danh) ===== */}
+      {(() => {
+        const navKeyToTab: Record<string, number> = {
+          work: 0,
+          assigned: 1,
+          requests: 2,
+          schedule: 3,
+          user: 4,
+        };
+        const visibleRoutes: Array<{
+          key: string;
+          title: string;
+          focusedIcon: string;
+          unfocusedIcon: string;
+          badge?: number;
+        }> = [
+          { key: 'work', title: 'Công việc', focusedIcon: 'briefcase', unfocusedIcon: 'briefcase-outline' },
+        ];
+        if (cardAccess.canSeeAssignWork) {
+          visibleRoutes.push({
+            key: 'assigned',
+            title: 'Nhận việc',
+            focusedIcon: 'clipboard-check',
+            unfocusedIcon: 'clipboard-check-outline',
+            badge: assignedActiveCount || undefined,
+          });
+        }
+        if (cardAccess.canSeeRequests) {
+          visibleRoutes.push({
+            key: 'requests',
+            title: 'Yêu cầu',
+            focusedIcon: 'clipboard-text-clock',
+            unfocusedIcon: 'clipboard-text-clock-outline',
+            badge: history.filter((h) => h.pending).length || undefined,
+          });
+        }
+        if (cardAccess.canSeeSchedule) {
+          visibleRoutes.push({
+            key: 'schedule',
+            title: 'Lịch trực',
+            focusedIcon: 'calendar-month',
+            unfocusedIcon: 'calendar-month-outline',
+          });
+        }
+        visibleRoutes.push({
+          key: 'user',
+          title: 'User',
+          focusedIcon: 'account-circle',
+          unfocusedIcon: 'account-circle-outline',
+        });
+
+        const activeNavIdx = Math.max(
+          0,
+          visibleRoutes.findIndex((r) => navKeyToTab[r.key] === mainTab)
+        );
+
+        return (
+          <BottomNavigation.Bar
+            compact={winWidth < 480}
+            navigationState={{
+              index: activeNavIdx,
+              routes: visibleRoutes,
+            }}
+            renderIcon={({ route, focused, color }) => {
+              const iconSize = isCompactMobile ? 20 : 22;
+              if (route.key === 'work') {
+                return <Briefcase size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
+              } else if (route.key === 'assigned') {
+                return <ClipboardCheck size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
+              } else if (route.key === 'requests') {
+                return <FileCheck size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
+              } else if (route.key === 'schedule') {
+                return <Calendar size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
+              } else if (route.key === 'user') {
+                return <User size={iconSize} color={color} strokeWidth={focused ? 2.5 : 2} />;
+              }
+              return <Briefcase size={iconSize} color={color} strokeWidth={2} />;
+            }}
+            onTabPress={({ route }) => {
+              const idx = navKeyToTab[route.key] ?? 0;
+              if (idx === 0 && mainTab === 0) setActiveTab('HOME');
+              setMainTab(idx);
+              if (idx === 1 && cardAccess.canSeeAssignWork) void refreshAssignmentsAndNotifs(false);
+              if (idx === 2 && cardAccess.canSeeRequests) reloadAllStatuses(true);
+            }}
+            activeColor="#0072FF"
+            inactiveColor="#64748B"
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderTopWidth: 1,
+              borderTopColor: '#E2E8F0',
+              flexShrink: 0,
+            }}
+          />
+        );
+      })()}
 
       {/* Modal Trung tâm Thông báo (Giao / Nhận Việc) */}
       <Modal
@@ -2939,38 +3717,56 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </View>
             ) : (
               <ScrollView style={{ maxHeight: 360 }} keyboardShouldPersistTaps="handled">
-                {tapDiemList
-                  .filter((td) =>
-                    tapDiemSearch.trim()
-                      ? td.toUpperCase().includes(tapDiemSearch.trim().toUpperCase())
-                      : true
-                  )
-                  .slice(0, 50)
-                  .map((td) => (
-                    <TouchableOpacity
-                      key={td}
-                      style={[
-                        styles.tapDiemItemRow,
-                        selectedTapDiem === td && styles.tapDiemItemRowActive,
-                      ]}
-                      onPress={() => {
-                        setSelectedTapDiem(td);
-                        setShowTapDiemModal(false);
-                      }}
-                    >
-                      <Text
-                        style={[
-                          styles.tapDiemItemText,
-                          selectedTapDiem === td && styles.tapDiemItemTextActive,
-                        ]}
-                      >
-                        {td}
-                      </Text>
-                      {selectedTapDiem === td && (
-                        <Ionicons name="checkmark-circle" size={18} color="#0072FF" />
+                {(() => {
+                  const q = tapDiemSearch.trim().toUpperCase();
+                  const filtered = tapDiemList
+                    .filter((td) => (q ? td.toUpperCase().includes(q) : true))
+                    .slice(0, 50);
+                  const hasExact = q ? tapDiemList.some((td) => td.toUpperCase() === q) : true;
+                  return (
+                    <>
+                      {Boolean(q) && !hasExact && (
+                        <TouchableOpacity
+                          style={[styles.tapDiemItemRow, { backgroundColor: '#EFF6FF' }]}
+                          onPress={() => {
+                            setSelectedTapDiem(q);
+                            setShowTapDiemModal(false);
+                          }}
+                        >
+                          <Text style={[styles.tapDiemItemText, { color: '#0066FF', fontWeight: '700' }]}>
+                            Dùng mã Tập Điểm: {q}
+                          </Text>
+                          <Ionicons name="add-circle" size={18} color="#0066FF" />
+                        </TouchableOpacity>
                       )}
-                    </TouchableOpacity>
-                  ))}
+                      {filtered.map((td) => (
+                        <TouchableOpacity
+                          key={td}
+                          style={[
+                            styles.tapDiemItemRow,
+                            selectedTapDiem === td && styles.tapDiemItemRowActive,
+                          ]}
+                          onPress={() => {
+                            setSelectedTapDiem(td);
+                            setShowTapDiemModal(false);
+                          }}
+                        >
+                          <Text
+                            style={[
+                              styles.tapDiemItemText,
+                              selectedTapDiem === td && styles.tapDiemItemTextActive,
+                            ]}
+                          >
+                            {td}
+                          </Text>
+                          {selectedTapDiem === td && (
+                            <Ionicons name="checkmark-circle" size={18} color="#0072FF" />
+                          )}
+                        </TouchableOpacity>
+                      ))}
+                    </>
+                  );
+                })()}
               </ScrollView>
             )}
           </View>
@@ -4532,5 +5328,293 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: '#FFFFFF',
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 10,
+    flexWrap: 'wrap',
+  },
+  titleRolePill: {
+    backgroundColor: '#E0F2FE',
+    borderColor: '#BAE6FD',
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    maxWidth: '62%',
+  },
+  titleRolePillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#0369A1',
+  },
+  emptyPermissionCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 24,
+    alignItems: 'center',
+    marginTop: 6,
+  },
+  emptyPermissionIconBox: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  emptyPermissionTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#0F172A',
+    textAlign: 'center',
+  },
+  emptyPermissionDesc: {
+    marginTop: 6,
+    fontSize: 13,
+    lineHeight: 19,
+    color: '#64748B',
+    textAlign: 'center',
+  },
+  billTagRow: {
+    flexDirection: 'row',
+    gap: 10,
+    flexWrap: 'wrap',
+  },
+  billTagBtn: {
+    flex: 1,
+    minWidth: 130,
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingHorizontal: 10,
+  },
+  billTagBtnClearActive: {
+    backgroundColor: '#059669',
+    borderColor: '#059669',
+  },
+  billTagBtnReissueActive: {
+    backgroundColor: '#0284C7',
+    borderColor: '#0284C7',
+  },
+  billTagText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#334155',
+  },
+  billTagTextActive: {
+    color: '#FFFFFF',
+  },
+  billInfoBanner: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  billInfoBannerBlue: {
+    backgroundColor: '#F0F9FF',
+    borderColor: '#BAE6FD',
+  },
+  billInfoBannerText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: '600',
+    color: '#065F46',
+  },
+  // Giao diện Hoàn Tất TKM/XMTT
+  tkmTaskRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  tkmTaskBtn: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  tkmTaskBtnTkmActive: {
+    backgroundColor: '#0072FF',
+    borderColor: '#0072FF',
+  },
+  tkmTaskBtnXmttActive: {
+    backgroundColor: '#7C3AED',
+    borderColor: '#7C3AED',
+  },
+  tkmTaskBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#334155',
+    flexShrink: 1,
+  },
+  tkmTaskBtnTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+  },
+  xmttPhotoCard: {
+    marginTop: 14,
+    padding: 13,
+    borderRadius: 14,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  xmttPhotoHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 10,
+  },
+  xmttPhotoIndexBadge: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: '#0072FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  xmttPhotoIndexText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  xmttPhotoLabel: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  xmttPhotoSub: {
+    fontSize: 11.5,
+    color: '#64748B',
+    marginTop: 1,
+  },
+  xmttPhotoDoneBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#DCFCE7',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  xmttPhotoDoneText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#15803D',
+  },
+  xmttLocationSection: {
+    marginTop: 14,
+  },
+  xmttLocationHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 8,
+  },
+  xmttLockPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  xmttLockPillText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#64748B',
+  },
+  xmttLocationBox: {
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 12,
+    opacity: 0.9,
+  },
+  xmttLocationBoxError: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
+    opacity: 1,
+  },
+  xmttLocationValueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  xmttLocationMutedText: {
+    fontSize: 13,
+    color: '#64748B',
+    fontWeight: '600',
+    flex: 1,
+  },
+  xmttLocationCoordsText: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  xmttRetryGpsIconBtn: {
+    padding: 4,
+    borderRadius: 8,
+    backgroundColor: '#E2E8F0',
+  },
+  xmttLocationErrorCol: {
+    gap: 8,
+  },
+  xmttLocationErrorText: {
+    flex: 1,
+    fontSize: 12.5,
+    color: '#B91C1C',
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  xmttRetryGpsBtn: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  xmttRetryGpsBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#7C3AED',
   },
 });

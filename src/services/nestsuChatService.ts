@@ -2123,6 +2123,9 @@ export function buildBillingReply(
   const unpaidCount = Number(unpaid.bill_count || 0);
   const unpaidTotal = Number(unpaid.total_amount || 0);
   const unpaidRows: any[] = Array.isArray(unpaid.rows) ? unpaid.rows : [];
+  const cancelled = data.cancelled || { bill_count: 0, total_amount: 0, rows: [], truncated: false };
+  const cancelledCount = Number(cancelled.bill_count || 0);
+  const cancelledRows: any[] = Array.isArray(cancelled.rows) ? cancelled.rows : [];
   const recentRows: any[] = Array.isArray(data.recent_rows) ? data.recent_rows : [];
   const pager = data.pager || {};
 
@@ -2237,7 +2240,9 @@ export function buildBillingReply(
 
   if (recentRows.length > 0) {
     const recentFields: NestsuResultField[] = recentRows.map((r, idx) => {
-      const stTxt = r.is_unpaid
+      const stTxt = r.is_cancelled
+        ? 'Đã hủy hóa đơn'
+        : r.is_unpaid
         ? `Còn nợ ${fmtVnd(r.unpaid_amount)}`
         : r.is_overpaid
         ? `Nộp dư ${fmtVnd(r.overpaid_amount)}`
@@ -2262,6 +2267,22 @@ export function buildBillingReply(
   if (data.phi_thu) extraFields.push({ label: 'Phí thu', value: String(data.phi_thu) });
   if (data.so_du_gtbb && String(data.so_du_gtbb).trim() !== '0') {
     extraFields.push({ label: 'Số dư GTBB', value: String(data.so_du_gtbb) });
+  }
+  if (cancelledCount > 0) {
+    const sample = cancelledRows
+      .slice(0, 3)
+      .map((r) => {
+        const parts = [r.noi_dung, r.date || r.issue_date, r.so_tien != null ? fmtVnd(r.so_tien) : ''].filter(Boolean);
+        return parts.join(' · ');
+      })
+      .join('; ');
+    extraFields.push({
+      label: 'Hủy Hóa Đơn',
+      value: sample
+        ? `${cancelledCount} hóa đơn đã hủy (không tính nợ): ${sample}${cancelledCount > 3 ? ` (+${cancelledCount - 3})` : ''}`
+        : `Có ${cancelledCount} hóa đơn đã hủy (không tính vào nợ cước).`,
+      tone: 'muted',
+    });
   }
   if (Number(data.overpaid_count || 0) > 0) {
     extraFields.push({

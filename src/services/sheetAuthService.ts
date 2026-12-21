@@ -251,6 +251,7 @@ export interface FullEmployeeProfile {
   name: string;      // E - Họ Tên NV (col 5, index 4)
   status: string;    // M - Tình trạng tài khoản (col 13, index 12)
   email: string;     // K - Email (col 11, index 10)
+  title?: string;    // O - Chức danh (col 15, index 14)
   area: string;      // U - Vị trí phụ trách (col 21, index 20)
   partner: string;   // C - Đối tác (col 3, index 2)
   block: string;     // D - Block (col 4, index 3)
@@ -284,6 +285,7 @@ export async function fetchFullEmployeeProfile(
           name: String(row[4] || '').trim(),       // E
           status: String(row[12] || '').trim(),    // M
           email: String(row[10] || '').trim(),     // K
+          title: String(row[14] || '').trim(),     // O
           area: String(row[20] || '').trim(),      // U
           partner: String(row[2] || '').trim(),    // C
           block: String(row[3] || '').trim(),      // D
@@ -907,6 +909,7 @@ export async function loginWithSheetSha256(
           partner: full.partner || profile.partner,
           block: full.block || profile.block,
           area: full.area || profile.area,
+          title: full.title !== undefined ? full.title : profile.title,
           avatar: full.avatar || profile.avatar,
           phone: full.phone || profile.phone,
           status: full.status || profile.status,
@@ -1049,6 +1052,7 @@ export async function createFirstPasswordSha256(
         partner: full.partner || profile.partner,
         block: full.block || profile.block,
         area: full.area || profile.area,
+        title: full.title !== undefined ? full.title : profile.title,
         avatar: full.avatar || profile.avatar,
         phone: full.phone || profile.phone,
         status: full.status || profile.status,
@@ -1192,10 +1196,21 @@ export async function restoreSimpleSession(): Promise<StoredSimpleSession | null
           partner: full.partner || profile.partner,
           block: full.block || profile.block,
           area: full.area || profile.area,
+          title: full.title !== undefined ? full.title : profile.title,
           avatar: full.avatar || profile.avatar,
           phone: full.phone || profile.phone,
           status: full.status || profile.status,
         };
+        try {
+          await AsyncStorage.setItem(
+            SIMPLE_SESSION_KEY,
+            JSON.stringify({
+              token: parsed.token || '',
+              profile,
+              passwordHash: parsed.passwordHash,
+            })
+          );
+        } catch {}
       }
     } catch {}
 

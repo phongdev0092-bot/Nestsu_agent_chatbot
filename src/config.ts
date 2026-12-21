@@ -27,6 +27,11 @@ export const CONFIG = {
   SCHEDULE_SHEET_ID: '1qd8O1bqbtHmbPUO_HhZv07YS9c27bo1QMWh4yvmQr2U',
   SCHEDULE_SHEET_GID: 0,
 
+  // Sheet Phối Hợp Thu Bill (Clear Tín Hiệu & Cấp Lại Tín Hiệu)
+  BILL_COLLECTION_SHEET_ID: '1dXsWnon9myjDlcWM6BRLqDt_pxWBmTYFgb17k7R24vc',
+  BILL_CLEAR_GID: 0,
+  BILL_REISSUE_GID: 1100152201,
+
   // Đường dẫn thực thi (exec) của Google Apps Script Web App
   WEB_APP_URL:
     'https://script.google.com/macros/s/AKfycbxwC2hCm1KfmPfFlsVQ7dO-x-6eE4lgFVu-JPOeGej12b_5Bxglxa_hVRxY2zcT3ZRk/exec',
@@ -56,6 +61,10 @@ export const CONFIG = {
     'Khách hàng không sử dụng wifi',
     'Điện thoại KTV không hỗ trợ đo kiểm',
   ],
+  // Cấu hình Tác vụ "Hoàn Tất TKM/XMTT" (thay thế Bypass NT Mỹ Bảo)
+  TKM_XMTT_SHEET_ID: '1Sw-qSbLzvVdcW4rj7ywEZBEzKI6w5M82EQeYJUpdx7M',
+  TKM_XMTT_SHEET_GID: 1668046687,
+  TKM_XMTT_TASK_OPTIONS: ['Triển Khai Mới', 'Xác Minh Thông Tin'] as const,
   MANUAL_TYPE_OPTIONS: ['TRIỂN KHAI', 'BẢO TRÌ'],
 
   // Cấu hình Tác vụ "Tối Ưu Kênh Truyền" (thay thế SpamPool Ưu Tiên)
@@ -119,6 +128,7 @@ export const CONFIG = {
   TAP_DIEM_CSV_URL:
     'https://docs.google.com/spreadsheets/d/17QLc9SlfpPPrR-d1R2BkBxA7DmCI5ZCuhmQffP5F6pY/export?format=csv&gid=1396352881',
   RECALL_PORT_CAUSE_OPTIONS: ['KH cũ dọn đi', 'HD cũ đã hủy', 'Khác'],
+  CAP_PORT_CAUSE_OPTIONS: ['Triển Khai Mới- CDD', 'KPDV', 'Khác'],
   PORT_OPTIONS: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
 
   // Bảng màu đồng bộ với Logo Caption Nextsu AI - FPT Telecom (Xanh Cyan -> Xanh Dương -> Tím Gradient)

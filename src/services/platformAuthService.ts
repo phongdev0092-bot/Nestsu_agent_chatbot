@@ -308,6 +308,7 @@ export async function hydrateEmployeeProfileFromPlatformUser(
         inside: full.inside || '',
         phone: full.phone || '',
         status: full.status || 'Active',
+        title: full.title !== undefined ? full.title : baseProfile.title,
         area: full.area || '',
         avatar: full.avatar || '',
         // Tuyệt đối giữ nguyên email và role do Backend xác thực

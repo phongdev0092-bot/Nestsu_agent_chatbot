@@ -52,6 +52,9 @@ NOT_FOUND_HINTS = ("không tìm thấy", "không có dữ liệu", "no records",
 _VN_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?\b")
 _PERIOD_YM_RE = re.compile(r"\b(20\d{2})[.\-/](0?[1-9]|1[0-2])\b")
 _PERIOD_MY_RE = re.compile(r"\b(?:thang\s*)?(0?[1-9]|1[0-2])[.\-/](20\d{2})\b")
+_CANCELLED_INVOICE_RE = re.compile(
+    r"\b(?:da\s+huy(?:\s+hoa\s+don)?|huy\s+hoa\s+don|hoa\s+don\s+(?:da\s+)?huy|bien\s+ban\s+huy)\b"
+)
 
 
 class LookupError_(Exception):
@@ -201,6 +204,12 @@ def _is_prepaid_content(noi_dung: str) -> bool:
     return "tra truoc" in _fold_vi(noi_dung)
 
 
+def _is_cancelled_invoice(ghi_chu: str, loai_hd: str = "") -> bool:
+    """Nhận diện dòng hóa đơn đã hủy (VD 'Đã Hủy Hóa Đơn', 'Hủy hóa đơn', 'Hóa đơn đã hủy')."""
+    combined = f"{_fold_vi(ghi_chu)} {_fold_vi(loai_hd)}".strip()
+    return bool(combined and _CANCELLED_INVOICE_RE.search(combined))
+
+
 def _is_recurring_fee_content(noi_dung: str) -> bool:
     f = _fold_vi(noi_dung)
     if not f or "tra truoc" in f:
@@ -253,6 +262,8 @@ def analyze_billing_rows(
         ghi_chu = _nfc(str(r.get("Ghi chú") or r.get("ghi_chu") or "")).strip()
         ngay_ph_raw = _nfc(str(r.get("Ngày Phát Hành") or r.get("ngay_phat_hanh") or "")).strip()
         hoa_don = _nfc(str(r.get("Hóa đơn") or r.get("hoa_don") or "")).strip()[:40]
+        loai_hd = _nfc(str(r.get("Loại hóa đơn") or r.get("loai_hoa_don") or "")).strip()[:60]
+        is_cancelled = _is_cancelled_invoice(ghi_chu, loai_hd)
 
         so_tien, so_tien_blank = _parse_vnd_amount(r.get("Số tiền") if "Số tiền" in r else r.get("so_tien"))
         da_tt_raw_val = r.get("Đã TT") if "Đã TT" in r else r.get("da_tt")
@@ -267,17 +278,32 @@ def analyze_billing_rows(
             da_tt_eff = 0
             da_tt_assumed_zero = True
 
-        unparseable = (not so_tien_blank and so_tien is None) or (not da_tt_blank and da_tt_parsed is None)
+        unparseable = (not is_cancelled) and (
+            (not so_tien_blank and so_tien is None) or (not da_tt_blank and da_tt_parsed is None)
+        )
         note_dt, note_date_str = _parse_vn_datetime(ghi_chu)
         issue_dt, issue_date_str = _parse_vn_datetime(ngay_ph_raw)
         display_date = note_date_str or issue_date_str
         date_source = "note" if note_date_str else ("issue" if issue_date_str else "none")
         period_ym, period_display = _extract_period_ym(noi_dung)
-        channel = _extract_payment_channel(ghi_chu)
+        channel = "" if is_cancelled else _extract_payment_channel(ghi_chu)
 
-        is_unpaid = bool(so_tien is not None and so_tien > 0 and da_tt_eff is not None and da_tt_eff < so_tien)
+        # Hóa đơn đã hủy (Đã Hủy Hóa Đơn) tuyệt đối KHÔNG tính vào nợ cước / nộp dư
+        is_unpaid = bool(
+            (not is_cancelled)
+            and so_tien is not None
+            and so_tien > 0
+            and da_tt_eff is not None
+            and da_tt_eff < so_tien
+        )
         unpaid_amount = (so_tien - da_tt_eff) if is_unpaid else 0
-        is_overpaid = bool(so_tien is not None and so_tien > 0 and da_tt_eff is not None and da_tt_eff > so_tien)
+        is_overpaid = bool(
+            (not is_cancelled)
+            and so_tien is not None
+            and so_tien > 0
+            and da_tt_eff is not None
+            and da_tt_eff > so_tien
+        )
         overpaid_amount = (da_tt_eff - so_tien) if is_overpaid else 0
 
         parsed.append({
@@ -296,6 +322,7 @@ def analyze_billing_rows(
             "period_display": period_display,
             "is_prepaid": _is_prepaid_content(noi_dung),
             "is_recurring": _is_recurring_fee_content(noi_dung),
+            "is_cancelled": is_cancelled,
             "is_unpaid": is_unpaid,
             "unpaid_amount": unpaid_amount,
             "is_overpaid": is_overpaid,
@@ -341,6 +368,7 @@ def analyze_billing_rows(
             "previous_prepaid": None,
             "monthly_fee": None,
             "unpaid": {"bill_count": 0, "total_amount": 0, "rows": [], "truncated": False},
+            "cancelled": {"bill_count": 0, "total_amount": 0, "rows": [], "truncated": False},
             "overpaid_count": 0,
             "unparseable_count": 0,
             "recent_rows": [],
@@ -360,9 +388,12 @@ def analyze_billing_rows(
         reverse=True,
     )
 
-    recent_3 = parsed[:3]
-    recent_prepaid = [r for r in recent_3 if r["is_prepaid"]]
-    recent_recurring = [r for r in recent_3 if r["is_recurring"]]
+    active_rows = [r for r in parsed if not r["is_cancelled"]]
+    cancelled_all = [r for r in parsed if r["is_cancelled"]]
+
+    recent_3 = active_rows[:3] if active_rows else parsed[:3]
+    recent_prepaid = [r for r in recent_3 if r["is_prepaid"] and not r["is_cancelled"]]
+    recent_recurring = [r for r in recent_3 if r["is_recurring"] and not r["is_cancelled"]]
 
     def _is_recurring_strictly_newer(rec: dict, prep: dict) -> bool:
         rec_day = _row_compare_day(rec)
@@ -421,7 +452,7 @@ def analyze_billing_rows(
 
     monthly_fee = None
     if payment_mode == "postpaid":
-        all_recurring = [r for r in parsed if r["is_recurring"]]
+        all_recurring = [r for r in active_rows if r["is_recurring"]]
         if all_recurring:
             latest_rec = all_recurring[0]
             if latest_rec["period_ym"]:
@@ -446,10 +477,10 @@ def analyze_billing_rows(
                 ],
             }
 
-    # Quét nợ toàn bộ các dòng đọc được trên bảng (không cắt ở 3 dòng)
-    unpaid_all = [r for r in parsed if r["is_unpaid"]]
-    overpaid_all = [r for r in parsed if r["is_overpaid"]]
-    unparseable_count = sum(1 for r in parsed if r["unparseable_amount"])
+    # Quét nợ toàn bộ các dòng hiệu lực (đã loại bỏ hóa đơn Đã Hủy Hóa Đơn)
+    unpaid_all = [r for r in active_rows if r["is_unpaid"]]
+    overpaid_all = [r for r in active_rows if r["is_overpaid"]]
+    unparseable_count = sum(1 for r in active_rows if r["unparseable_amount"])
     total_unpaid_bills = len(unpaid_all)
     total_unpaid_amount = sum(r["unpaid_amount"] for r in unpaid_all)
 
@@ -471,6 +502,12 @@ def analyze_billing_rows(
             "total_amount": total_unpaid_amount,
             "rows": [_public_row(r) for r in unpaid_all[:25]],
             "truncated": total_unpaid_bills > 25,
+        },
+        "cancelled": {
+            "bill_count": len(cancelled_all),
+            "total_amount": sum(r["so_tien"] or 0 for r in cancelled_all),
+            "rows": [_public_row(r) for r in cancelled_all[:10]],
+            "truncated": len(cancelled_all) > 10,
         },
         "overpaid_count": len(overpaid_all),
         "unparseable_count": unparseable_count,
@@ -633,7 +670,18 @@ if (!el) return false; el.click(); return true;
 """
 
 JS_FIND_BILL_FORM = _JS_HELPERS + r"""
-const bang = labelEls('bằng').filter(vis);
+const txt = document.getElementById('txtData');
+const viewBtn = document.getElementById('btnLS_ViewReport');
+if (txt && viewBtn && vis(txt) && vis(viewBtn)) {
+  const br = document.getElementById('ddlBranch');
+  if (br) {
+    const kw = kendoOf(br);
+    const hasVal = !!(br.value || (kw && ((kw.value && kw.value()) || (kw.dataSource && kw.dataSource.data && kw.dataSource.data().length > 0))));
+    if (!hasVal) return false;
+  }
+  return true;
+}
+const bang = labelEls('bảng').concat(labelEls('bằng')).filter(vis);
 const tim = labelEls('tìm theo').filter(vis);
 const btn = Array.from(document.querySelectorAll('button,input[type=button],input[type=submit],a,span'))
   .filter(b => vis(b) && (nz(b.textContent)==='xem báo cáo' || nz(b.value)==='xem báo cáo'));
@@ -642,7 +690,7 @@ return (bang.length>0 && tim.length>0 && btn.length>0);
 
 JS_FILL_BILL_FORM = _JS_HELPERS + r"""
 const shd = arguments[0];
-function pickDropdown(ctrl, wantList){
+function pickDropdown(ctrl, wantList, fallbackValue){
   if (!ctrl) return null;
   function pickIndex(texts){
     for (const w of wantList){ const i = texts.findIndex(t => t === w); if (i >= 0) return i; }
@@ -653,6 +701,10 @@ function pickDropdown(ctrl, wantList){
     const texts = Array.from(kw.ul ? kw.ul.children() : []).map(li => nz(li.textContent));
     const idx = pickIndex(texts);
     if (idx >= 0){ kw.select(idx); kw.trigger('change'); return (kw.text()||'').trim(); }
+    if (fallbackValue !== undefined && fallbackValue !== null){
+      kw.value(String(fallbackValue));
+      kw.trigger('change');
+    }
     return (kw.text()||'').trim();
   }
   if (ctrl.tagName === 'SELECT'){
@@ -675,11 +727,13 @@ function nextDropdown(el){
   return document.evaluate(xp, el, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
 }
 
-const tim = labelEls('tìm theo').filter(vis)[0];
-const pickedTim = pickDropdown(tim ? nextCtrl(tim) : null, ['số hợp đồng','so hop dong','contract']);
+const timCtrl = document.getElementById('ddlField') || (labelEls('tìm theo').filter(vis)[0] ? nextCtrl(labelEls('tìm theo').filter(vis)[0]) : null);
+const pickedTim = pickDropdown(timCtrl, ['số hợp đồng','so hop dong','contract'], '4');
 
-const bang = labelEls('bằng').filter(vis)[0];
-const inp = bang ? nextTextInput(bang) : null;
+const bangEl = labelEls('bảng').concat(labelEls('bằng')).filter(vis)[0];
+const inp = (document.getElementById('txtData') && vis(document.getElementById('txtData')))
+  ? document.getElementById('txtData')
+  : (bangEl ? nextTextInput(bangEl) : null);
 if (inp){
   inp.focus();
   const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(inp), 'value');
@@ -687,43 +741,61 @@ if (inp){
   inp.dispatchEvent(new Event('input',{bubbles:true}));
   inp.dispatchEvent(new Event('change',{bubbles:true}));
 }
-const pickedMatch = inp ? pickDropdown(nextDropdown(inp), ['chính xác','chinh xac']) : null;
+const matchCtrl = document.getElementById('ddlSearch') || (inp ? nextDropdown(inp) : null);
+const pickedMatch = pickDropdown(matchCtrl, ['chính xác','chinh xac'], '1');
 
-const loaiHd = labelEls('loại hợp đồng').filter(vis)[0];
-if (loaiHd) pickDropdown(nextCtrl(loaiHd), ['tất cả','tat ca']);
-const loai = labelEls('loại').filter(vis)[0];
-if (loai) pickDropdown(nextCtrl(loai), ['tất cả','tat ca']);
-const thangNam = (labelEls('tháng/ năm').filter(vis)[0] || labelEls('tháng/năm').filter(vis)[0]);
-if (thangNam){
-  const d1 = nextDropdown(thangNam);
-  if (d1){
-    pickDropdown(d1, ['tất cả','tat ca']);
-    const d2 = nextDropdown(d1);
-    if (d2) pickDropdown(d2, ['tất cả','tat ca']);
+const loaiHdCtrl = document.getElementById('ddlCServ') || (labelEls('loại hợp đồng').filter(vis)[0] ? nextCtrl(labelEls('loại hợp đồng').filter(vis)[0]) : null);
+if (loaiHdCtrl) pickDropdown(loaiHdCtrl, ['tất cả','tat ca'], '');
+
+const loaiCtrl = document.getElementById('ddlQCrit') || (labelEls('loại').filter(vis)[0] ? nextCtrl(labelEls('loại').filter(vis)[0]) : null);
+if (loaiCtrl) pickDropdown(loaiCtrl, ['tất cả','tat ca'], '9');
+
+const montCtrl = document.getElementById('ddlQMont');
+const yearCtrl = document.getElementById('ddlQYear');
+if (montCtrl || yearCtrl){
+  if (montCtrl) pickDropdown(montCtrl, ['tất cả','tat ca','toan bo'], '');
+  if (yearCtrl) pickDropdown(yearCtrl, ['tất cả','tat ca','toan bo'], '');
+} else {
+  const thangNam = (labelEls('tháng/ năm').filter(vis)[0] || labelEls('tháng/năm').filter(vis)[0]);
+  if (thangNam){
+    const d1 = nextDropdown(thangNam);
+    if (d1){
+      pickDropdown(d1, ['tất cả','tat ca','toan bo'], '');
+      const d2 = nextDropdown(d1);
+      if (d2) pickDropdown(d2, ['tất cả','tat ca','toan bo'], '');
+    }
   }
 }
-const vung = labelEls('vùng miền').filter(vis)[0];
-if (vung){
-  const vc = nextCtrl(vung);
-  const cur = (ctrlVal(vc) || '').trim();
-  if (!cur) pickDropdown(vc, ['hcm - hồ chí minh','hồ chí minh','hcm']);
+const branchCtrl = document.getElementById('ddlBranch') || (labelEls('vùng miền').filter(vis)[0] ? nextCtrl(labelEls('vùng miền').filter(vis)[0]) : null);
+let branchVal = '';
+if (branchCtrl){
+  const cur = (ctrlVal(branchCtrl) || '').trim();
+  if (!cur) pickDropdown(branchCtrl, ['hcm - hồ chí minh','hồ chí minh','hcm']);
+  branchVal = (branchCtrl.value || ctrlVal(branchCtrl) || '').trim();
 }
-return {pickedTim: pickedTim, pickedMatch: pickedMatch, inputOk: !!(inp && inp.value === shd)};
+return {pickedTim: pickedTim, pickedMatch: pickedMatch, branchVal: branchVal, inputOk: !!(inp && inp.value === shd)};
 """
 
 JS_READ_BILL_REPORT = _JS_HELPERS + r"""
-const isLoading = Array.from(document.querySelectorAll('.k-loading-mask,.k-loading-image,.k-loading-color'))
+const isLoading = Array.from(document.querySelectorAll('#ViewLoader,.ViewLoader,.k-loading-mask,.k-loading-image,.k-loading-color'))
   .some(vis);
 function cellsOf(row){
   return Array.from(row.querySelectorAll(':scope > td, :scope > th, :scope > [role=gridcell], :scope > [role=columnheader]'));
 }
+function headerTextOf(cell){
+  const dt = cell.getAttribute && cell.getAttribute('data-title');
+  if (dt) return nz(dt);
+  const link = cell.querySelector && cell.querySelector('a.k-link');
+  if (link) return nz(link.innerText || link.textContent);
+  return nz(cell.innerText || cell.textContent);
+}
 let headerRow = null;
 const heads = Array.from(document.querySelectorAll('th,[role=columnheader],td'))
-  .filter(e => vis(e) && nz(e.innerText || e.textContent).indexOf('nội dung') === 0);
+  .filter(e => vis(e) && headerTextOf(e).indexOf('nội dung') === 0);
 for (const h of heads){
   const r = h.closest('tr,[role=row]');
   if (!r) continue;
-  const txts = cellsOf(r).map(c => nz(c.innerText || c.textContent));
+  const txts = cellsOf(r).map(headerTextOf);
   if (txts.some(t => t.indexOf('số tiền') === 0) && (txts.some(t => t.indexOf('đã tt') === 0) || txts.some(t => t.indexOf('ghi chú') === 0))){
     headerRow = r;
     break;
@@ -731,7 +803,7 @@ for (const h of heads){
 }
 if (!headerRow) return {found:false, isLoading:isLoading, rows:[], meta:{}, pager:{}, signature:'', text:''};
 
-const headers = cellsOf(headerRow).map(c => nz(c.innerText || c.textContent));
+const headers = cellsOf(headerRow).map(headerTextOf);
 function findIdx(aliases){
   for (const a of aliases){ const i = headers.indexOf(a); if (i >= 0) return i; }
   for (const a of aliases){ const i = headers.findIndex(h => h.indexOf(a) === 0); if (i >= 0) return i; }
@@ -815,16 +887,43 @@ if (pWrap && vis(pWrap)){
 const bodyTxt = ((document.body && document.body.innerText) || '').replace(/\u00a0/g,' ');
 const headSlice = bodyTxt.slice(0, 2500);
 const meta = {subscriber_code:'', httt:'', warning:'', phi_thu:'', so_du_gtbb:''};
-const mSub = headSlice.match(/LI[EỆ]T\s+K[EÊ]\s+C[UƯ][OƠỚ]C\s+C[UỦ]A\s+THU[EÊ]\s+BAO\s+([A-Z0-9\-]+)/i);
-if (mSub) meta.subscriber_code = mSub[1].trim();
-const mHttt = headSlice.match(/HTTT\s*:\s*([^\n|]+)/i);
-if (mHttt) meta.httt = mHttt[1].trim();
-const mWarn = headSlice.match(/Cảnh\s*báo\s*:\s*([^\n|]+)/i);
-if (mWarn) meta.warning = mWarn[1].trim();
-const mPhi = headSlice.match(/Ph[ií]\s*thu\s*=\s*([^\n|]+)/i);
-if (mPhi) meta.phi_thu = mPhi[1].trim();
-const gtbbLab = labelEls('số dư ưu đãi gtbb').filter(vis)[0];
-if (gtbbLab){ const vc = nextCtrl(gtbbLab); if (vc) meta.so_du_gtbb = ctrlVal(vc) || ''; }
+const detailTitleEl = document.getElementById('lblReportDetailTitle');
+const detailTitleTxt = detailTitleEl ? (detailTitleEl.innerText || detailTitleEl.textContent || '').replace(/\u00a0/g,' ').trim() : '';
+const mSubTitle = detailTitleTxt.match(/thu[eê]\s+bao[ \t]+([A-Z0-9][A-Z0-9\-._]*\d[A-Z0-9\-._]*)/i);
+if (mSubTitle) {
+  meta.subscriber_code = mSubTitle[1].trim().toUpperCase();
+} else {
+  const mSub = headSlice.match(/LI[EỆ]T[ \t]+K[EÊ][ \t]+C[UƯ][OƠỚ]C[ \t]+C[UỦ]A[ \t]+THU[EÊ][ \t]+BAO[ \t]+([A-Z0-9][A-Z0-9\-._]*\d[A-Z0-9\-._]*)/i);
+  if (mSub) meta.subscriber_code = mSub[1].trim().toUpperCase();
+}
+const payEl = document.querySelector('.trHidePayment');
+if (payEl && vis(payEl)) {
+  meta.httt = (payEl.innerText || payEl.textContent || '').replace(/\u00a0/g,' ').replace(/^\s*HTTT\s*:\s*/i, '').replace(/\s+/g,' ').trim();
+} else {
+  const mHttt = headSlice.match(/HTTT\s*:\s*([^\n|]+?)(?=\s+(?:Cảnh\s*báo|Ph[ií]\s*thu|Lịch\s*sử\s*CSKH)|$)/i);
+  if (mHttt) meta.httt = mHttt[1].trim();
+}
+const warnEl = document.querySelector('.trHideReason');
+if (warnEl && vis(warnEl)) {
+  meta.warning = (warnEl.innerText || warnEl.textContent || '').replace(/\u00a0/g,' ').replace(/^\s*Cảnh\s*báo\s*:\s*/i, '').replace(/\s+/g,' ').trim();
+} else {
+  const mWarn = headSlice.match(/Cảnh\s*báo\s*:\s*([^\n|]+?)(?=\s+(?:Ph[ií]\s*thu|Lịch\s*sử\s*CSKH)|$)/i);
+  if (mWarn) meta.warning = mWarn[1].trim();
+}
+const phiEl = document.querySelector('.trHidePaymentAmount');
+if (phiEl && vis(phiEl)) {
+  meta.phi_thu = (phiEl.innerText || phiEl.textContent || '').replace(/\u00a0/g,' ').replace(/^\s*Ph[ií]\s*thu\s*=\s*/i, '').replace(/\s+/g,' ').trim();
+} else {
+  const mPhi = headSlice.match(/Ph[ií]\s*thu\s*=\s*([^\n|]+?)(?=\s+Lịch\s*sử\s*CSKH|$)/i);
+  if (mPhi) meta.phi_thu = mPhi[1].trim();
+}
+const gtbbEl = document.getElementById('fSoduGTBB');
+if (gtbbEl) {
+  meta.so_du_gtbb = (ctrlVal(gtbbEl) || '').trim();
+} else {
+  const gtbbLab = labelEls('số dư ưu đãi gtbb').filter(vis)[0];
+  if (gtbbLab){ const vc = nextCtrl(gtbbLab); if (vc) meta.so_du_gtbb = ctrlVal(vc) || ''; }
+}
 
 const firstSig = rows.length ? (rows[0]['Nội dung'] + '|' + rows[0]['Số tiền'] + '|' + rows[0]['Ghi chú'].slice(0,30)) : '';
 const lastSig = rows.length ? (rows[rows.length-1]['Nội dung'] + '|' + rows[rows.length-1]['Số tiền']) : '';
@@ -1288,13 +1387,17 @@ if (!a) return false; (a.querySelector('a')||a).click(); return true;""", shd)
                     return analyze_billing_rows([], meta=r.get("meta") or {}, pager=r.get("pager") or {}, shd=shd)
                 continue
 
-            # Nếu Inside dừng ở tab Danh sách hợp đồng -> bấm vào dòng khớp SHD
+            # Nếu Inside dừng ở tab Danh sách hợp đồng -> bấm vào link onViewDetail trên dòng khớp SHD
             if not clicked_list:
                 def open_from_list(drv):
                     return drv.execute_script(r"""
 const shd = arguments[0];
-const a = Array.from(document.querySelectorAll('a,td,span')).find(e => (e.textContent||'').trim().toUpperCase()===shd && e.getBoundingClientRect().width>0);
-if (!a) return false; (a.querySelector('a')||a).click(); return true;""", shd)
+const cell = Array.from(document.querySelectorAll('td,a,span')).find(e => (e.textContent||'').trim().toUpperCase()===shd && e.getBoundingClientRect().width>0);
+if (!cell) return false;
+const row = cell.closest('tr');
+const target = (row && (row.querySelector('a[onclick*="onViewDetail"]') || row.querySelector('a'))) || cell.querySelector('a') || cell;
+target.click();
+return true;""", shd)
 
                 if self._find_frame(open_from_list):
                     clicked_list = True
