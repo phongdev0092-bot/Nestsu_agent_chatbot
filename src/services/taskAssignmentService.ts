@@ -40,6 +40,158 @@ export interface AppNotification {
 
 export type TaskAssignmentScope = 'mine' | 'assigned' | 'all';
 
+export type TaskDateFilterPreset =
+  | 'today'
+  | 'yesterday'
+  | '7days'
+  | 'month'
+  | 'all'
+  | 'custom';
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+export function getTodayVnDateKey(now: Date = new Date()): string {
+  try {
+    const formatted = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) return formatted;
+  } catch {
+    // Fallback sang ngày thiết bị (UTC+7 hoặc local) nếu Hermes không hỗ trợ timeZone
+  }
+  const vnMs = now.getTime() + (now.getTimezoneOffset() + 420) * 60000;
+  const vnDate = new Date(vnMs);
+  return `${vnDate.getFullYear()}-${pad2(vnDate.getMonth() + 1)}-${pad2(vnDate.getDate())}`;
+}
+
+export function shiftDateKey(baseKey: string, deltaDays: number): string {
+  const m = String(baseKey || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return getTodayVnDateKey();
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+}
+
+export function formatDateKeyVn(dateKey: string): string {
+  const m = String(dateKey || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return String(dateKey || '');
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+/**
+ * Trích xuất khóa ngày (YYYY-MM-DD theo múi giờ VN) từ cột `ngayGiao` (thời gian được giao việc).
+ * Hỗ trợ:
+ * - dd/MM/yyyy HH:mm:ss, dd/MM/yyyy, dd-MM-yyyy (chuẩn GAS `fmtNowVn_`)
+ * - HH:mm dd/MM/yyyy
+ * - YYYY-MM-DD, YYYY-MM-DD HH:mm:ss, ISO-8601
+ */
+export function extractTaskAssignedDateKey(raw: string): string | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+
+  // 1. ISO: YYYY-MM-DD hoặc YYYY/MM/DD
+  const isoMatch = s.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]);
+    const day = Number(isoMatch[3]);
+    if (year >= 2000 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${year}-${pad2(month)}-${pad2(day)}`;
+    }
+  }
+
+  // 2. VN: dd/MM/yyyy hoặc dd-MM-yyyy (có thể đi kèm giờ trước hoặc sau)
+  const vnMatch = s.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+  if (vnMatch) {
+    const day = Number(vnMatch[1]);
+    const month = Number(vnMatch[2]);
+    const year = Number(vnMatch[3]);
+    if (year >= 2000 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${year}-${pad2(month)}-${pad2(day)}`;
+    }
+  }
+
+  // 3. Fallback Date.parse
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return getTodayVnDateKey(parsed);
+  }
+  return null;
+}
+
+export function resolveDateFilterBounds(options: {
+  preset: TaskDateFilterPreset;
+  fromDate?: string;
+  toDate?: string;
+  todayKey?: string;
+}): { from: string | null; to: string | null } {
+  const today = options.todayKey || getTodayVnDateKey();
+  switch (options.preset) {
+    case 'all':
+      return { from: null, to: null };
+    case 'today':
+      return { from: today, to: today };
+    case 'yesterday': {
+      const yest = shiftDateKey(today, -1);
+      return { from: yest, to: yest };
+    }
+    case '7days':
+      return { from: shiftDateKey(today, -6), to: today };
+    case 'month':
+      return { from: `${today.slice(0, 7)}-01`, to: today };
+    case 'custom': {
+      let f = (options.fromDate || '').trim() || null;
+      let t = (options.toDate || '').trim() || null;
+      if (f && !t) t = f;
+      if (t && !f) f = t;
+      if (f && t && f > t) {
+        const tmp = f;
+        f = t;
+        t = tmp;
+      }
+      return { from: f, to: t };
+    }
+  }
+}
+
+export function filterTasksByAssignedDate(
+  tasks: AssignedTask[],
+  options: {
+    preset: TaskDateFilterPreset;
+    fromDate?: string;
+    toDate?: string;
+    todayKey?: string;
+  }
+): AssignedTask[] {
+  if (options.preset === 'all') return tasks;
+  const { from, to } = resolveDateFilterBounds(options);
+  if (!from && !to) return tasks;
+
+  return tasks.filter((task) => {
+    const key = extractTaskAssignedDateKey(task.ngayGiao);
+    if (!key) return false;
+    if (from && key < from) return false;
+    if (to && key > to) return false;
+    return true;
+  });
+}
+
+export function getTaskDateCounts(tasks: AssignedTask[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const task of tasks) {
+    const key = extractTaskAssignedDateKey(task.ngayGiao);
+    if (key) {
+      counts[key] = (counts[key] || 0) + 1;
+    }
+  }
+  return counts;
+}
+
 const GIAO_VIEC_ALIASES: Record<keyof AssignedTask, string[]> = {
   maViec: ['mã việc', 'ma viec', 'id', 'ma_viec'],
   ngayGiao: ['ngày giao', 'ngay giao', 'ngay_giao', 'created_at', 'ngày tạo'],
