@@ -118,6 +118,14 @@ export const CONFIG = {
   DEPLOY_SUPPORT_SHEET_ID: '1XIkHDecRAsL5fq4ZtRDkyQiiDh0vDXz6mk607P_T1Qo',
   DEPLOY_SUPPORT_GID: 1128124142,
 
+  // Cấu hình Firmware Modem (đọc trực tiếp từ Google Sheet công khai, ưu tiên htmlview giữ hyperlink + fallback CSV)
+  FIRMWARE_MODEM_SHEET_ID: '1LG1dlcpIS72cJYYIHvq9CYzqVu9pUCdwV-7nNaYZ9p8',
+  FIRMWARE_MODEM_GID: 0,
+  FIRMWARE_MODEM_HTML_URL:
+    'https://docs.google.com/spreadsheets/d/1LG1dlcpIS72cJYYIHvq9CYzqVu9pUCdwV-7nNaYZ9p8/htmlview/sheet?headers=false&gid=0',
+  FIRMWARE_MODEM_CSV_URL:
+    'https://docs.google.com/spreadsheets/d/1LG1dlcpIS72cJYYIHvq9CYzqVu9pUCdwV-7nNaYZ9p8/export?format=csv&gid=0',
+
   // Cấu hình Chatbot NESTSU — Bảng trung gian Google Sheet (Vercel <-> PC Inside Worker)
   NESTSU_QUEUE_SHEET_ID: '1rpRloJZkKHCkagAp38eOFrVmk_zwBTNCgfUVuM7IfwU',
   NESTSU_QUEUE_GID: 0,

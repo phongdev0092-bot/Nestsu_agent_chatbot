@@ -120,6 +120,7 @@ export function canExecuteTaskTab(
     case 'SEARCH_360':
     case 'NET_TOOLS':
     case 'DEPLOY_SUPPORT':
+    case 'FIRMWARE_MODEM':
       return v.canSeeTechCards;
     case 'BILL_COLLECTION':
       return v.canSeeBillCollection;

@@ -386,6 +386,8 @@ function handleJsonApi_(req) {
     case 'billReissueSubmit':      res = apiBillReissueSubmit(req.token, req.shd, req.email); break;
     case 'billClearStatus':        res = apiBillClearStatus(req.token, req.id, req.shd, req.email); break;
     case 'billReissueStatus':      res = apiBillReissueStatus(req.token, req.id, req.shd, req.email); break;
+    // API Kho Firmware Modem (đọc Sheet + giải mã link rút gọn bit.ly sang link tải thẳng)
+    case 'firmwareModemList':      res = apiFirmwareModemList(req.token, req.forceRefresh, req.email); break;
     default:                 res = { ok: false, msg: 'Action không hợp lệ: ' + action };
   }
   return jsonOut_(res);
@@ -5592,6 +5594,283 @@ function tkmXmttStatus_(token, id, emailHint) {
       }
     }
     return { ok: false, notFound: true, msg: 'Không tìm thấy yêu cầu #' + id + '.' };
+  } catch (e) {
+    return serverError_(e);
+  }
+}
+
+
+/* ===================== Kho Firmware Modem (Đọc Sheet & Giải Mã Link Tải Thẳng) ===================== */
+
+const FIRMWARE_MODEM = {
+  SHEET_ID: '1LG1dlcpIS72cJYYIHvq9CYzqVu9pUCdwV-7nNaYZ9p8',
+  GID: 0,
+  CACHE_KEY: 'NEXTSU_FIRMWARE_MODEM_LIST_V1',
+  CACHE_TTL_SEC: 1800,
+};
+
+function fwFoldHeader_(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function fwGetHeaderCaseInsensitive_(headers, targetName) {
+  if (!headers) return '';
+  const want = String(targetName || '').toLowerCase();
+  const keys = Object.keys(headers);
+  for (let i = 0; i < keys.length; i++) {
+    if (String(keys[i]).toLowerCase() === want) {
+      return String(headers[keys[i]] || '').trim();
+    }
+  }
+  return '';
+}
+
+function fwExtractFilenameFromCd_(cd) {
+  const s = String(cd || '');
+  if (!s) return '';
+  const utf8Match = s.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match && utf8Match[1]) {
+    try { return decodeURIComponent(utf8Match[1].trim()); } catch (e) {}
+  }
+  const quoted = s.match(/filename\s*=\s*"([^"]+)"/i);
+  if (quoted && quoted[1]) return quoted[1].trim();
+  const plain = s.match(/filename\s*=\s*([^;\s]+)/i);
+  return plain && plain[1] ? plain[1].trim() : '';
+}
+
+function fwExtractRichLink_(richVal, formulaVal, displayVal) {
+  try {
+    if (richVal && typeof richVal.getLinkUrl === 'function') {
+      const top = richVal.getLinkUrl();
+      if (top) return String(top).trim();
+      if (typeof richVal.getRuns === 'function') {
+        const runs = richVal.getRuns() || [];
+        for (let i = 0; i < runs.length; i++) {
+          const u = runs[i] && runs[i].getLinkUrl ? runs[i].getLinkUrl() : '';
+          if (u) return String(u).trim();
+        }
+      }
+    }
+  } catch (e) {}
+  const f = String(formulaVal || '').trim();
+  const hm = f.match(/HYPERLINK\s*\(\s*"([^"]+)"/i);
+  if (hm && hm[1]) return hm[1].trim();
+  const dm = String(displayVal || '').match(/https?:\/\/[^\s"'<>]+/i);
+  return dm ? dm[0].trim() : '';
+}
+
+function fwUnshortenOnce_(url) {
+  let current = String(url || '').trim();
+  if (!/^https?:\/\//i.test(current)) return current;
+  const shortHostRe = /^https?:\/\/(bit\.ly|tinyurl\.com|t\.co|rebrand\.ly|shorturl\.at|goo\.gl|s\.net\.vn)\//i;
+  for (let hop = 0; hop < 3 && shortHostRe.test(current); hop++) {
+    try {
+      const resp = UrlFetchApp.fetch(current, {
+        followRedirects: false,
+        muteHttpExceptions: true,
+      });
+      const code = resp.getResponseCode();
+      if (code >= 300 && code < 400) {
+        const loc = fwGetHeaderCaseInsensitive_(resp.getAllHeaders(), 'location');
+        if (loc && /^https?:\/\//i.test(loc)) {
+          current = loc;
+          continue;
+        }
+      }
+    } catch (e) {}
+    break;
+  }
+  return current;
+}
+
+function fwResolveDownloadMeta_(rawUrl, warningText) {
+  const originalUrl = String(rawUrl || '').trim();
+  if (!/^https?:\/\//i.test(originalUrl)) {
+    return { linkUrl: '', downloadUrl: '', directDownload: false, isFolder: false, fileName: '' };
+  }
+
+  const expanded = fwUnshortenOnce_(originalUrl);
+  const warnFolder = /thư mục|thu muc|\bfolder\b/i.test(String(warningText || ''));
+
+  if (
+    /drive\.google\.com\/drive(?:\/u\/\d+)?\/folders\//i.test(expanded) ||
+    /drive\.google\.com\/folderview/i.test(expanded) ||
+    /mediafire\.com\/folder\//i.test(expanded)
+  ) {
+    return {
+      linkUrl: originalUrl,
+      downloadUrl: expanded,
+      directDownload: false,
+      isFolder: true,
+      fileName: '',
+    };
+  }
+
+  const gdriveMatch =
+    expanded.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i) ||
+    expanded.match(/drive\.google\.com\/(?:open|uc)\?[^#]*\bid=([a-zA-Z0-9_-]+)/i) ||
+    expanded.match(/drive\.usercontent\.google\.com\/download\?[^#]*\bid=([a-zA-Z0-9_-]+)/i);
+
+  if (gdriveMatch && gdriveMatch[1]) {
+    const fileId = gdriveMatch[1];
+    const directUrl = 'https://drive.usercontent.google.com/download?id=' + encodeURIComponent(fileId) + '&export=download&confirm=t';
+    let directOk = false;
+    let fileName = '';
+    try {
+      const probe = UrlFetchApp.fetch(directUrl, {
+        followRedirects: false,
+        muteHttpExceptions: true,
+        headers: { Range: 'bytes=0-0' },
+      });
+      const code = probe.getResponseCode();
+      const cd = fwGetHeaderCaseInsensitive_(probe.getAllHeaders(), 'content-disposition');
+      if ((code === 200 || code === 206) && /attachment/i.test(cd)) {
+        directOk = true;
+        fileName = fwExtractFilenameFromCd_(cd);
+      }
+    } catch (e) {}
+
+    return {
+      linkUrl: originalUrl,
+      downloadUrl: directOk ? directUrl : originalUrl,
+      directDownload: directOk && !warnFolder,
+      isFolder: warnFolder,
+      fileName: fileName,
+    };
+  }
+
+  if (/^https?:\/\/(www\.)?dropbox\.com\//i.test(expanded)) {
+    const dlUrl = expanded.indexOf('?') >= 0
+      ? expanded.replace(/([?&])dl=\d/i, '$1dl=1') + (/[?&]dl=/i.test(expanded) ? '' : '&dl=1')
+      : expanded + '?dl=1';
+    return {
+      linkUrl: originalUrl,
+      downloadUrl: dlUrl,
+      directDownload: !warnFolder,
+      isFolder: warnFolder,
+      fileName: '',
+    };
+  }
+
+  const isBinary = /\.(bin|img|tar|gz|tgz|zip|rar|7z|fw|rom|chk|trx|pkg|hex|elf)(\?|$)/i.test(expanded);
+  return {
+    linkUrl: originalUrl,
+    downloadUrl: expanded,
+    directDownload: isBinary && !warnFolder,
+    isFolder: warnFolder,
+    fileName: '',
+  };
+}
+
+function apiFirmwareModemList(token, forceRefresh, emailHint) {
+  try {
+    const sess = requireSession_(token, emailHint);
+    if (!sess) {
+      return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    }
+
+    const skipCache = forceRefresh === true || String(forceRefresh || '') === '1' || String(forceRefresh || '').toLowerCase() === 'true';
+    const cache = CacheService.getScriptCache();
+    if (!skipCache) {
+      try {
+        const cached = cache.get(FIRMWARE_MODEM.CACHE_KEY);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (parsed && Array.isArray(parsed.rows) && parsed.rows.length > 0) {
+            return { ok: true, rows: parsed.rows, cached: true };
+          }
+        }
+      } catch (e) {}
+    }
+
+    const ss = SpreadsheetApp.openById(FIRMWARE_MODEM.SHEET_ID);
+    const sheets = ss.getSheets();
+    let sheet = sheets[0];
+    for (let i = 0; i < sheets.length; i++) {
+      if (sheets[i].getSheetId() === FIRMWARE_MODEM.GID) {
+        sheet = sheets[i];
+        break;
+      }
+    }
+    if (!sheet) {
+      return { ok: false, msg: 'Không tìm thấy sheet Firmware Modem.' };
+    }
+
+    const lastRow = sheet.getLastRow();
+    const lastCol = Math.max(sheet.getLastColumn(), 6);
+    if (lastRow < 2) {
+      return { ok: true, rows: [] };
+    }
+
+    const range = sheet.getRange(1, 1, lastRow, lastCol);
+    const displayValues = range.getDisplayValues();
+    const richValues = range.getRichTextValues();
+    const formulas = range.getFormulas();
+
+    const header = displayValues[0].map(fwFoldHeader_);
+    const findCol = function (keys, defIdx) {
+      for (let i = 0; i < header.length; i++) {
+        for (let k = 0; k < keys.length; k++) {
+          if (header[i] === keys[k] || header[i].indexOf(keys[k]) >= 0) return i;
+        }
+      }
+      return defIdx;
+    };
+
+    const colVendor = findCol(['vendor', 'hang'], 0);
+    const colModel = findCol(['model', 'thiet bi', 'modem'], 1);
+    const colType = findCol(['type', 'loai'], 2);
+    const colFw = findCol(['firmware', 'fw'], 3);
+    const colLink = findCol(['link', 'url', 'tai'], 4);
+    const colWarn = findCol(['canh bao', 'warning', 'luu y'], 5);
+
+    const rows = [];
+    for (let r = 1; r < displayValues.length; r++) {
+      const rowDisp = displayValues[r];
+      const vendor = String(rowDisp[colVendor] || '').trim();
+      const model = String(rowDisp[colModel] || '').trim();
+      const type = String(rowDisp[colType] || '').trim();
+      const firmware = String(rowDisp[colFw] || '').trim();
+      const linkLabel = String(rowDisp[colLink] || '').trim();
+      const warning = String(rowDisp[colWarn] || '').trim();
+
+      if (!vendor && !model && !firmware && !linkLabel) continue;
+
+      const rawUrl = fwExtractRichLink_(
+        richValues[r] ? richValues[r][colLink] : null,
+        formulas[r] ? formulas[r][colLink] : '',
+        linkLabel
+      );
+      const meta = fwResolveDownloadMeta_(rawUrl, warning);
+
+      rows.push({
+        rowNumber: rows.length + 1,
+        vendor: vendor,
+        model: model,
+        type: type,
+        firmware: firmware,
+        linkLabel: linkLabel,
+        linkUrl: meta.linkUrl,
+        downloadUrl: meta.downloadUrl,
+        directDownload: meta.directDownload,
+        isFolder: meta.isFolder,
+        fileName: meta.fileName,
+        warning: warning,
+      });
+    }
+
+    try {
+      cache.put(FIRMWARE_MODEM.CACHE_KEY, JSON.stringify({ rows: rows }), FIRMWARE_MODEM.CACHE_TTL_SEC);
+    } catch (e) {}
+
+    return { ok: true, rows: rows, cached: false };
   } catch (e) {
     return serverError_(e);
   }

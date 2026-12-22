@@ -66,6 +66,7 @@ import { BottomNavigation } from 'react-native-paper';
 import { PortalWebView } from './PortalWebView';
 import { NetToolsView } from './NetToolsView';
 import { DeploySupportView } from './DeploySupportView';
+import { FirmwareModemView } from './FirmwareModemView';
 import { FestiveHeaderOverlay } from './FestiveHeaderOverlay';
 import {
   fetchHeaderTheme,
@@ -108,7 +109,8 @@ type ActiveTab =
   | 'SEARCH_360'
   | 'WEBVIEW'
   | 'NET_TOOLS'
-  | 'DEPLOY_SUPPORT';
+  | 'DEPLOY_SUPPORT'
+  | 'FIRMWARE_MODEM';
 
 export interface TrackedRequest {
   id: string;
@@ -1570,6 +1572,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     );
   }
 
+  // Nếu người dùng chọn mở Kho Firmware Modem
+  if (activeTab === 'FIRMWARE_MODEM') {
+    return (
+      <View style={styles.flexOne}>
+        <FirmwareModemView
+          token={token}
+          email={profile.email}
+          onBack={() => setActiveTab('HOME')}
+        />
+      </View>
+    );
+  }
+
   const filteredStaff = staffList
     .filter(
       (s) =>
@@ -2018,6 +2033,25 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                           <Text style={styles.taskCardTitle}>Hỗ trợ triển khai</Text>
                           <Text style={styles.taskCardDesc}>
                             Nhập hỗ trợ & tính tạm tính
+                          </Text>
+                        </TouchableOpacity>
+
+                        {/* Firmware Modem */}
+                        <TouchableOpacity
+                          style={[
+                            styles.taskCard,
+                            isCompactMobile && styles.taskCardCompact,
+                            isWideWeb && styles.taskCardWide,
+                          ]}
+                          activeOpacity={0.85}
+                          onPress={() => openTaskTab('FIRMWARE_MODEM')}
+                        >
+                          <View style={[styles.taskIconBox, { backgroundColor: '#ECFEFF' }]}>
+                            <Cpu size={24} color="#0891B2" strokeWidth={2.2} />
+                          </View>
+                          <Text style={styles.taskCardTitle}>Firmware Modem</Text>
+                          <Text style={styles.taskCardDesc}>
+                            Tra cứu & tải FW thiết bị
                           </Text>
                         </TouchableOpacity>
                       </>
