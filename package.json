@@ -9,7 +9,7 @@
     "web": "expo start --web",
     "build": "expo export -p web",
     "build:web": "expo export -p web",
-    "test": "node scripts/test_mobile_auth.js && node scripts/test_nestsu_kpi.js && node scripts/test_nestsu_billing.js && node scripts/test_nestsu_au.js && node scripts/test_deploy_support.js && node scripts/test_tkm_xmtt_bill.js && node scripts/test_recall_cap_port.js && node scripts/test_firmware_modem.js && node scripts/test_ht_truoc_bt_sau.js && node scripts/test_home_card_order.js",
+    "test": "node scripts/test_mobile_auth.js && node scripts/test_nestsu_kpi.js && node scripts/test_nestsu_billing.js && node scripts/test_nestsu_au.js && node scripts/test_deploy_support.js && node scripts/test_tkm_xmtt_bill.js && node scripts/test_recall_cap_port.js && node scripts/test_firmware_modem.js && node scripts/test_ht_truoc_bt_sau.js && node scripts/test_home_card_order.js && node scripts/test_home_card_guides.js && node scripts/test_home_one_screen_mobile.js",
     "check:secrets": "node scripts/check_secrets.js"
   },
   "dependencies": {

@@ -72,6 +72,8 @@ import {
   HomeTaskCardItem,
   ReorderableCardGrid,
 } from './ReorderableCardGrid';
+import { CardGuideModal } from './CardGuideModal';
+import { getHomeCardGuide } from '../utils/homeCardGuides';
 import {
   applyVisibleOrderToFullOrder,
   DEFAULT_HOME_CARD_ORDER,
@@ -81,6 +83,7 @@ import {
   resetHomeCardOrder,
   saveHomeCardOrder,
 } from '../utils/homeCardOrder';
+import { computeHomeGridMetrics } from '../utils/homeGridLayout';
 import { FestiveHeaderOverlay } from './FestiveHeaderOverlay';
 import {
   fetchHeaderTheme,
@@ -169,12 +172,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   profile,
   onLogout,
 }) => {
-  const { width: winWidth } = useWindowDimensions();
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
   const isCompactMobile = winWidth < 400;
+  const isMobileViewport = winWidth < 600;
   const isWideWeb = winWidth >= 768;
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('HOME');
   const [mainTab, setMainTab] = useState<number>(0); // 0=Công việc, 1=Nhận việc, 2=Yêu cầu, 3=Lịch trực, 4=User
+  const isMobileHomeGrid = isMobileViewport && mainTab === 0 && activeTab === 'HOME';
   const cardAccess = useMemo(
     () => getCardVisibility(profile),
     [profile.role, profile.title]
@@ -184,6 +189,34 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   ]);
   const [isEditingCards, setIsEditingCards] = useState<boolean>(false);
   const [isDraggingCards, setIsDraggingCards] = useState<boolean>(false);
+  const [guideCardId, setGuideCardId] = useState<HomeCardId | null>(null);
+
+  const visibleHomeCardCount = useMemo(() => {
+    let count = 0;
+    if (cardAccess.canSeeTechCards) count += 10;
+    if (cardAccess.canSeeBillCollection) count += 1;
+    if (cardAccess.canSeeSos) count += 1;
+    if (cardAccess.canSeeOsp) count += 1;
+    return count;
+  }, [cardAccess]);
+
+  const homeGridMetrics = useMemo(
+    () =>
+      computeHomeGridMetrics({
+        width: winWidth,
+        height: winHeight,
+        cardCount: visibleHomeCardCount,
+        hasAssignBanner: cardAccess.canSeeAssignWork,
+        isEditing: isEditingCards,
+      }),
+    [
+      winWidth,
+      winHeight,
+      visibleHomeCardCount,
+      cardAccess.canSeeAssignWork,
+      isEditingCards,
+    ]
+  );
 
   useEffect(() => {
     let active = true;
@@ -199,6 +232,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     if (activeTab !== 'HOME' || mainTab !== 0) {
       setIsEditingCards(false);
       setIsDraggingCards(false);
+      setGuideCardId(null);
     }
   }, [activeTab, mainTab]);
 
@@ -902,6 +936,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (guideCardId) {
+        setGuideCardId(null);
+        return true;
+      }
       if (isEditingCards) {
         setIsEditingCards(false);
         return true;
@@ -929,7 +967,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       return true;
     });
     return () => sub.remove();
-  }, [activeTab, mainTab, isEditingCards]);
+  }, [activeTab, mainTab, isEditingCards, guideCardId]);
 
   // Chọn tab tác vụ và khởi tạo giá trị mặc định
   const openTaskTab = (tab: ActiveTab) => {
@@ -1590,6 +1628,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const orderedHomeCards = useMemo<HomeTaskCardItem[]>(() => {
     const map: Partial<Record<HomeCardId, HomeTaskCardItem>> = {};
     const visibleIds: HomeCardId[] = [];
+    const cardIconSize = homeGridMetrics.iconSize;
 
     const register = (item: HomeTaskCardItem) => {
       map[item.id] = item;
@@ -1601,7 +1640,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         id: 'BYPASS',
         title: 'Bypass Công Suất',
         iconBg: '#E0F2FE',
-        icon: <Zap size={24} color="#0284C7" strokeWidth={2.2} />,
+        icon: <Zap size={cardIconSize} color="#0284C7" strokeWidth={2.2} />,
         onPress: () => openTaskTab('BYPASS'),
       });
       register({
@@ -1609,14 +1648,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         title: 'Hoàn Tất TKM/XMTT',
         desc: 'Triển Khai Mới / Xác Minh Thông Tin',
         iconBg: '#F3E8FF',
-        icon: <Camera size={24} color="#7C3AED" strokeWidth={2.2} />,
+        icon: <Camera size={cardIconSize} color="#7C3AED" strokeWidth={2.2} />,
         onPress: () => openTaskTab('TKM_XMTT'),
       });
       register({
         id: 'MANUAL',
         title: 'Phân Công Tay',
         iconBg: '#DCFCE7',
-        icon: <Users size={24} color="#16A34A" strokeWidth={2.2} />,
+        icon: <Users size={cardIconSize} color="#16A34A" strokeWidth={2.2} />,
         onPress: () => openTaskTab('MANUAL'),
       });
       register({
@@ -1624,21 +1663,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         title: 'Tối Ưu Kênh Truyền',
         desc: 'Pool / Bypass IPNAT / Deactive IP',
         iconBg: '#FFE4E6',
-        icon: <Rocket size={24} color="#E11D48" strokeWidth={2.2} />,
+        icon: <Rocket size={cardIconSize} color="#E11D48" strokeWidth={2.2} />,
         onPress: () => openTaskTab('SPAM'),
       });
       register({
         id: 'RESETMAC',
         title: 'Reset MAC',
         iconBg: '#E0E7FF',
-        icon: <RefreshCw size={24} color="#4F46E5" strokeWidth={2.2} />,
+        icon: <RefreshCw size={cardIconSize} color="#4F46E5" strokeWidth={2.2} />,
         onPress: () => openTaskTab('RESETMAC'),
       });
       register({
         id: 'RECALL_PORT',
         title: 'Thu/Cấp Port',
         iconBg: '#FEF3C7',
-        icon: <Network size={24} color="#D97706" strokeWidth={2.2} />,
+        icon: <Network size={cardIconSize} color="#D97706" strokeWidth={2.2} />,
         onPress: () => openTaskTab('RECALL_PORT'),
       });
     }
@@ -1649,7 +1688,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         title: 'Phối Hợp Thu Bill',
         desc: 'Clear Tín Hiệu / Cấp Lại Tín Hiệu',
         iconBg: '#D1FAE5',
-        icon: <CreditCard size={24} color="#059669" strokeWidth={2.2} />,
+        icon: <CreditCard size={cardIconSize} color="#059669" strokeWidth={2.2} />,
         onPress: () => openTaskTab('BILL_COLLECTION'),
       });
     }
@@ -1662,10 +1701,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         descColor: '#D97706',
         descBold: true,
         iconBg: '#FFEDD5',
-        icon: <AlertCircle size={24} color="#EA580C" strokeWidth={2.2} />,
+        icon: <AlertCircle size={cardIconSize} color="#EA580C" strokeWidth={2.2} />,
         badge: (
           <View style={styles.devBadge}>
             <Text style={styles.devBadgeText}>Đang phát triển</Text>
+          </View>
+        ),
+        compactBadge: (
+          <View style={styles.compactDevBadge}>
+            <Text style={styles.compactDevBadgeText}>Dev</Text>
           </View>
         ),
         onPress: () => {
@@ -1683,11 +1727,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         title: 'OSP',
         desc: 'Dành riêng Admin',
         iconBg: '#FEE2E2',
-        icon: <Cpu size={24} color="#DC2626" strokeWidth={2.2} />,
+        icon: <Cpu size={cardIconSize} color="#DC2626" strokeWidth={2.2} />,
         badge: (
           <View style={styles.adminCardBadge}>
             <ShieldCheck size={11} color="#FFFFFF" strokeWidth={2.5} />
             <Text style={styles.adminCardBadgeText}>Admin</Text>
+          </View>
+        ),
+        compactBadge: (
+          <View style={styles.compactAdminBadge}>
+            <Text style={styles.compactAdminBadgeText}>Admin</Text>
           </View>
         ),
         onPress: () => openTaskTab('OSP'),
@@ -1700,7 +1749,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         title: 'Kiểm Tra Mạng',
         desc: 'Ping / Trace / DNS',
         iconBg: '#EFF6FF',
-        icon: <Activity size={24} color="#0072FF" strokeWidth={2.2} />,
+        icon: <Activity size={cardIconSize} color="#0072FF" strokeWidth={2.2} />,
         onPress: () => openTaskTab('NET_TOOLS'),
       });
       register({
@@ -1708,7 +1757,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         title: 'Hỗ trợ triển khai',
         desc: 'Nhập hỗ trợ & tính tạm tính',
         iconBg: '#ECFDF5',
-        icon: <Wrench size={24} color="#059669" strokeWidth={2.2} />,
+        icon: <Wrench size={cardIconSize} color="#059669" strokeWidth={2.2} />,
         onPress: () => openTaskTab('DEPLOY_SUPPORT'),
       });
       register({
@@ -1716,7 +1765,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         title: 'Firmware Modem',
         desc: 'Tra cứu & tải FW thiết bị',
         iconBg: '#ECFEFF',
-        icon: <Cpu size={24} color="#0891B2" strokeWidth={2.2} />,
+        icon: <Cpu size={cardIconSize} color="#0891B2" strokeWidth={2.2} />,
         onPress: () => openTaskTab('FIRMWARE_MODEM'),
       });
       register({
@@ -1724,7 +1773,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         title: 'HT Trước - BT Sau',
         desc: 'Hoàn tất trước Bảo Trì sau',
         iconBg: '#EEF2FF',
-        icon: <ClipboardCheck size={24} color="#4F46E5" strokeWidth={2.2} />,
+        icon: <ClipboardCheck size={cardIconSize} color="#4F46E5" strokeWidth={2.2} />,
         onPress: () => openTaskTab('HT_TRUOC_BT_SAU'),
       });
     }
@@ -1733,7 +1782,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     return mergedIds
       .map((id) => map[id])
       .filter((item): item is HomeTaskCardItem => Boolean(item));
-  }, [cardAccess, cardOrder]);
+  }, [cardAccess, cardOrder, homeGridMetrics.iconSize]);
+
+  const activeGuideCard = useMemo(
+    () =>
+      guideCardId
+        ? orderedHomeCards.find((card) => card.id === guideCardId) || null
+        : null,
+    [guideCardId, orderedHomeCards]
+  );
+
+  const activeCardGuide = useMemo(
+    () => getHomeCardGuide(guideCardId),
+    [guideCardId]
+  );
 
   // Nếu người dùng chọn mở giao diện WebView đồng bộ
   if (activeTab === 'WEBVIEW') {
@@ -1823,6 +1885,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         style={[
           styles.headerGradient,
           isCompactMobile && styles.headerGradientCompact,
+          isMobileHomeGrid && styles.headerGradientMobileHome,
         ]}
       >
         {/* Ảnh nền lễ hội (nếu có cấu hình từ API) */}
@@ -1835,29 +1898,48 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         )}
 
         {/* Hiệu ứng hoa rơi / tuyết rơi / pháo hoa theo lễ hội trong năm */}
-        <FestiveHeaderOverlay particleType={headerTheme.particleType} count={16} />
+        <FestiveHeaderOverlay particleType={headerTheme.particleType} count={isMobileHomeGrid ? 10 : 16} />
 
         <View style={styles.headerInner}>
-          <View style={[styles.headerTopRow, isCompactMobile && styles.headerTopRowCompact]}>
-            <View style={styles.headerBrandRow}>
-              <View style={[styles.miniLogoBadge, isCompactMobile && styles.miniLogoBadgeCompact]}>
+          <View
+            style={[
+              styles.headerTopRow,
+              isCompactMobile && styles.headerTopRowCompact,
+              isMobileHomeGrid && styles.headerTopRowMobileHome,
+            ]}
+          >
+            <View style={[styles.headerBrandRow, isMobileHomeGrid && { gap: 7 }]}>
+              <View
+                style={[
+                  styles.miniLogoBadge,
+                  isCompactMobile && styles.miniLogoBadgeCompact,
+                  isMobileHomeGrid && styles.miniLogoBadgeMobileHome,
+                ]}
+              >
                 <Image
                   source={require('../../assets/logo.png')}
                   style={styles.miniLogoImg}
                   resizeMode="contain"
                 />
               </View>
-              <View>
-                <Text style={[styles.headerAppTitle, isCompactMobile && { fontSize: 16 }]}>
-                  NextSu AI
-                </Text>
-                <Text style={styles.headerAppSub}>FPT TELECOM PORTAL</Text>
-              </View>
+              {isMobileHomeGrid ? (
+                <View style={styles.headerBrandInlineMobile}>
+                  <Text style={styles.headerAppTitleMobileHome}>NextSu AI</Text>
+                  <Text style={styles.headerAppSubMobileHome}>· FPT TELECOM</Text>
+                </View>
+              ) : (
+                <View>
+                  <Text style={[styles.headerAppTitle, isCompactMobile && { fontSize: 16 }]}>
+                    NextSu AI
+                  </Text>
+                  <Text style={styles.headerAppSub}>FPT TELECOM PORTAL</Text>
+                </View>
+              )}
             </View>
 
             <View style={styles.headerRightActions}>
               {/* Huy hiệu lễ hội nếu có */}
-              {Boolean(headerTheme.greetingBadge) && !isCompactMobile && (
+              {Boolean(headerTheme.greetingBadge) && !isCompactMobile && !isMobileHomeGrid && (
                 <View style={styles.festiveBadge}>
                   <Text style={styles.festiveBadgeText}>{headerTheme.greetingBadge}</Text>
                 </View>
@@ -1866,15 +1948,32 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               {/* Chuông thông báo Giao / Nhận Việc */}
               {cardAccess.canSeeAssignWork && (
                 <TouchableOpacity
-                  style={styles.notifBellBtn}
+                  style={[
+                    styles.notifBellBtn,
+                    isMobileHomeGrid && styles.notifBellBtnMobileHome,
+                  ]}
                   onPress={handleOpenNotifModal}
                   activeOpacity={0.8}
                   accessibilityLabel="Thông báo"
                 >
-                  <Bell size={19} color="#FFFFFF" strokeWidth={2.2} />
+                  <Bell
+                    size={isMobileHomeGrid ? 16 : 19}
+                    color="#FFFFFF"
+                    strokeWidth={2.2}
+                  />
                   {unreadNotifCount > 0 && (
-                    <View style={styles.notifBellBadge}>
-                      <Text style={styles.notifBellBadgeText}>
+                    <View
+                      style={[
+                        styles.notifBellBadge,
+                        isMobileHomeGrid && styles.notifBellBadgeMobileHome,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.notifBellBadgeText,
+                          isMobileHomeGrid && { fontSize: 8.5 },
+                        ]}
+                      >
                         {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
                       </Text>
                     </View>
@@ -1885,13 +1984,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </View>
 
           {/* Thẻ chào mừng hiển thị Ảnh nhân viên (cột V) và "Xin chào, Họ và tên Nhân viên" (cột E) */}
-          <View style={[styles.profileCard, isCompactMobile && styles.profileCardCompact]}>
+          <View
+            style={[
+              styles.profileCard,
+              isCompactMobile && styles.profileCardCompact,
+              isMobileHomeGrid && styles.profileCardMobileHome,
+            ]}
+          >
             {profile.avatar && !avatarLoadError ? (
               <Image
                 source={{ uri: profile.avatar }}
                 style={[
                   styles.profileAvatarImg,
                   isCompactMobile && styles.profileAvatarCompact,
+                  isMobileHomeGrid && styles.profileAvatarMobileHome,
                 ]}
                 onError={() => setAvatarLoadError(true)}
               />
@@ -1900,9 +2006,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 style={[
                   styles.profileAvatar,
                   isCompactMobile && styles.profileAvatarCompact,
+                  isMobileHomeGrid && styles.profileAvatarMobileHome,
                 ]}
               >
-                <Text style={styles.profileAvatarText}>
+                <Text
+                  style={[
+                    styles.profileAvatarText,
+                    isMobileHomeGrid && { fontSize: 15 },
+                  ]}
+                >
                   {profile.name
                     ? profile.name.charAt(0).toUpperCase()
                     : profile.email.charAt(0).toUpperCase()}
@@ -1910,9 +2022,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </View>
             )}
             <View style={styles.profileInfo}>
-              <View style={styles.nameRoleRow}>
+              <View
+                style={[
+                  styles.nameRoleRow,
+                  isMobileHomeGrid && styles.nameRoleRowMobileHome,
+                ]}
+              >
                 <Text
-                  style={[styles.profileName, isCompactMobile && { fontSize: 13.5 }]}
+                  style={[
+                    styles.profileName,
+                    isCompactMobile && { fontSize: 13.5 },
+                    isMobileHomeGrid && styles.profileNameMobileHome,
+                  ]}
                   numberOfLines={1}
                 >
                   Xin chào, <Text style={styles.profileNameBold}>{profile.name || profile.email}</Text>
@@ -1921,12 +2042,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   style={[
                     styles.roleBadge,
                     profile.role === 'Admin' && styles.roleBadgeAdmin,
+                    isMobileHomeGrid && styles.roleBadgeMobileHome,
                   ]}
                 >
                   <Text
                     style={[
                       styles.roleBadgeText,
                       profile.role === 'Admin' && styles.roleBadgeTextAdmin,
+                      isMobileHomeGrid && styles.roleBadgeTextMobileHome,
                     ]}
                   >
                     {profile.role}
@@ -1935,21 +2058,31 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </View>
 
               {/* Dòng Ngày/Giờ thực tế & Thời tiết */}
-              <View style={styles.headerMetaBox}>
-                <View style={styles.headerTimeRow}>
-                  <Ionicons name="calendar-outline" size={12} color="#38BDF8" />
-                  <Text style={styles.headerTimeText} numberOfLines={1}>
+              {isMobileHomeGrid ? (
+                <View style={styles.headerMetaRowMobileHome}>
+                  <Ionicons name="calendar-outline" size={10.5} color="#38BDF8" />
+                  <Text style={styles.headerMetaTextMobileHome} numberOfLines={1}>
                     {currentDateTimeStr || 'Đang cập nhật...'}
+                    {weatherInfo ? `  ·  ${weatherInfo}` : ''}
                   </Text>
                 </View>
-                {Boolean(weatherInfo) && (
-                  <View style={styles.headerWeatherRow}>
-                    <Text style={styles.headerWeatherText} numberOfLines={1}>
-                      {weatherInfo}
+              ) : (
+                <View style={styles.headerMetaBox}>
+                  <View style={styles.headerTimeRow}>
+                    <Ionicons name="calendar-outline" size={12} color="#38BDF8" />
+                    <Text style={styles.headerTimeText} numberOfLines={1}>
+                      {currentDateTimeStr || 'Đang cập nhật...'}
                     </Text>
                   </View>
-                )}
-              </View>
+                  {Boolean(weatherInfo) && (
+                    <View style={styles.headerWeatherRow}>
+                      <Text style={styles.headerWeatherText} numberOfLines={1}>
+                        {weatherInfo}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              )}
             </View>
           </View>
         </View>
@@ -1964,6 +2097,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             contentContainerStyle={[
               styles.bodyContent,
               isCompactMobile && styles.bodyContentCompact,
+              isMobileHomeGrid && styles.bodyContentMobileHome,
+              isMobileHomeGrid && { paddingBottom: homeGridMetrics.bodyBottomPadding },
             ]}
             scrollEnabled={!isDraggingCards}
             keyboardShouldPersistTaps="handled"
@@ -1973,54 +2108,127 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             {activeTab === 'HOME' ? (
               <>
                 {/* Banner truy cập nhanh Giao / Nhận Việc (chỉ hiển thị cho nhóm Kỹ thuật & Quản lý) */}
-                {cardAccess.canSeeAssignWork && (
-                  <TouchableOpacity
-                    style={styles.assignQuickBanner}
-                    activeOpacity={0.86}
-                    onPress={() => setMainTab(1)}
-                  >
-                    <View style={styles.assignQuickIconBox}>
-                      <ClipboardCheck size={20} color="#FFFFFF" strokeWidth={2.3} />
-                    </View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={styles.assignQuickTitle}>Giao / Nhận Việc</Text>
-                      <Text style={styles.assignQuickSub} numberOfLines={1}>
-                        {assignedActiveCount > 0
-                          ? `Bạn có ${assignedActiveCount} việc cần nhận hoặc đang xử lý`
-                          : 'Xem đầu việc được giao & cập nhật kết quả xử lý'}
-                      </Text>
-                    </View>
-                    {assignedActiveCount > 0 ? (
-                      <View style={styles.assignQuickBadge}>
-                        <Text style={styles.assignQuickBadgeText}>{assignedActiveCount}</Text>
+                {cardAccess.canSeeAssignWork &&
+                  (isMobileHomeGrid ? (
+                    <TouchableOpacity
+                      style={styles.assignQuickStripMobile}
+                      activeOpacity={0.86}
+                      onPress={() => setMainTab(1)}
+                    >
+                      <View style={styles.assignQuickIconBoxMobile}>
+                        <ClipboardCheck size={14} color="#FFFFFF" strokeWidth={2.4} />
                       </View>
-                    ) : (
-                      <Ionicons name="chevron-forward" size={18} color="#0066FF" />
-                    )}
-                  </TouchableOpacity>
-                )}
+                      <Text style={styles.assignQuickInlineTextMobile} numberOfLines={1}>
+                        <Text style={styles.assignQuickTitleMobile}>Giao / Nhận Việc</Text>
+                        <Text style={styles.assignQuickSubMobile}>
+                          {assignedActiveCount > 0
+                            ? `  ·  ${assignedActiveCount} việc cần nhận / xử lý`
+                            : '  ·  Xem & cập nhật công việc'}
+                        </Text>
+                      </Text>
+                      {assignedActiveCount > 0 ? (
+                        <View style={styles.assignQuickBadgeMobile}>
+                          <Text style={styles.assignQuickBadgeTextMobile}>
+                            {assignedActiveCount}
+                          </Text>
+                        </View>
+                      ) : (
+                        <Ionicons name="chevron-forward" size={15} color="#0066FF" />
+                      )}
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      style={styles.assignQuickBanner}
+                      activeOpacity={0.86}
+                      onPress={() => setMainTab(1)}
+                    >
+                      <View style={styles.assignQuickIconBox}>
+                        <ClipboardCheck size={20} color="#FFFFFF" strokeWidth={2.3} />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.assignQuickTitle}>Giao / Nhận Việc</Text>
+                        <Text style={styles.assignQuickSub} numberOfLines={1}>
+                          {assignedActiveCount > 0
+                            ? `Bạn có ${assignedActiveCount} việc cần nhận hoặc đang xử lý`
+                            : 'Xem đầu việc được giao & cập nhật kết quả xử lý'}
+                        </Text>
+                      </View>
+                      {assignedActiveCount > 0 ? (
+                        <View style={styles.assignQuickBadge}>
+                          <Text style={styles.assignQuickBadgeText}>{assignedActiveCount}</Text>
+                        </View>
+                      ) : (
+                        <Ionicons name="chevron-forward" size={18} color="#0066FF" />
+                      )}
+                    </TouchableOpacity>
+                  ))}
 
                 {cardAccess.hasAnyCard && (
-                  <View style={styles.sectionHeaderRow}>
-                    <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
-                      DANH MỤC TÁC VỤ VẬN HÀNH
+                  <View
+                    style={[
+                      styles.sectionHeaderRow,
+                      isMobileHomeGrid && styles.sectionHeaderRowMobileHome,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.sectionTitle,
+                        { marginBottom: 0 },
+                        isMobileHomeGrid && styles.sectionTitleMobileHome,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {isMobileHomeGrid ? 'TÁC VỤ VẬN HÀNH' : 'DANH MỤC TÁC VỤ VẬN HÀNH'}
                     </Text>
-                    <View style={styles.sectionHeaderRight}>
-                      {Boolean(profile.title) && (
-                        <View style={styles.titleRolePill}>
-                          <Text style={styles.titleRolePillText} numberOfLines={1}>
+                    <View
+                      style={[
+                        styles.sectionHeaderRight,
+                        isMobileHomeGrid && { flexWrap: 'nowrap', gap: 5 },
+                      ]}
+                    >
+                      {Boolean(profile.title) && (!isMobileHomeGrid || winWidth >= 360) && (
+                        <View
+                          style={[
+                            styles.titleRolePill,
+                            isMobileHomeGrid && styles.titleRolePillMobileHome,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.titleRolePillText,
+                              isMobileHomeGrid && styles.titleRolePillTextMobileHome,
+                            ]}
+                            numberOfLines={1}
+                          >
                             {profile.title}
                           </Text>
                         </View>
                       )}
                       {orderedHomeCards.length > 1 && !isEditingCards && (
                         <TouchableOpacity
-                          style={styles.sortCardsBtn}
-                          onPress={() => setIsEditingCards(true)}
+                          style={[
+                            styles.sortCardsBtn,
+                            isMobileHomeGrid && styles.sortCardsBtnMobileHome,
+                          ]}
+                          onPress={() => {
+                            setGuideCardId(null);
+                            setIsEditingCards(true);
+                          }}
                           activeOpacity={0.82}
                         >
-                          <ArrowUpDown size={13} color="#0066FF" strokeWidth={2.3} />
-                          <Text style={styles.sortCardsBtnText}>Sắp xếp</Text>
+                          <ArrowUpDown
+                            size={isMobileHomeGrid ? 11.5 : 13}
+                            color="#0066FF"
+                            strokeWidth={2.3}
+                          />
+                          <Text
+                            style={[
+                              styles.sortCardsBtnText,
+                              isMobileHomeGrid && { fontSize: 10.5 },
+                            ]}
+                          >
+                            Sắp xếp
+                          </Text>
                         </TouchableOpacity>
                       )}
                     </View>
@@ -2028,25 +2236,58 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 )}
 
                 {cardAccess.hasAnyCard && isEditingCards && (
-                  <View style={styles.editOrderBanner}>
-                    <Text style={styles.editOrderBannerText}>
-                      Kéo thả card để sắp xếp tùy ý (hoặc bấm ◀ ▶)
+                  <View
+                    style={[
+                      styles.editOrderBanner,
+                      isMobileHomeGrid && styles.editOrderBannerMobileHome,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.editOrderBannerText,
+                        isMobileHomeGrid && { fontSize: 11.5 },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {isMobileHomeGrid
+                        ? 'Kéo thả card hoặc bấm ◀ ▶'
+                        : 'Kéo thả card để sắp xếp tùy ý (hoặc bấm ◀ ▶)'}
                     </Text>
                     <View style={styles.editOrderActions}>
                       <TouchableOpacity
-                        style={styles.resetOrderBtn}
+                        style={[
+                          styles.resetOrderBtn,
+                          isMobileHomeGrid && { paddingHorizontal: 8, paddingVertical: 4 },
+                        ]}
                         onPress={handleResetHomeCardOrder}
                         activeOpacity={0.8}
                       >
-                        <RotateCcw size={13} color="#475569" strokeWidth={2.3} />
-                        <Text style={styles.resetOrderBtnText}>Mặc định</Text>
+                        <RotateCcw size={12} color="#475569" strokeWidth={2.3} />
+                        <Text
+                          style={[
+                            styles.resetOrderBtnText,
+                            isMobileHomeGrid && { fontSize: 11 },
+                          ]}
+                        >
+                          Mặc định
+                        </Text>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        style={styles.doneOrderBtn}
+                        style={[
+                          styles.doneOrderBtn,
+                          isMobileHomeGrid && { paddingHorizontal: 10, paddingVertical: 4 },
+                        ]}
                         onPress={() => setIsEditingCards(false)}
                         activeOpacity={0.85}
                       >
-                        <Text style={styles.doneOrderBtnText}>Xong</Text>
+                        <Text
+                          style={[
+                            styles.doneOrderBtnText,
+                            isMobileHomeGrid && { fontSize: 11 },
+                          ]}
+                        >
+                          Xong
+                        </Text>
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -2076,9 +2317,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     isEditMode={isEditingCards}
                     isCompactMobile={isCompactMobile}
                     isWideWeb={isWideWeb}
-                    onEnterEditMode={() => setIsEditingCards(true)}
+                    gridMetrics={homeGridMetrics}
+                    onEnterEditMode={() => {
+                      setGuideCardId(null);
+                      setIsEditingCards(true);
+                    }}
                     onReorder={handleReorderHomeCards}
                     onDraggingChange={setIsDraggingCards}
+                    onPressGuide={(item) => setGuideCardId(item.id)}
                   />
                 )}
 
@@ -3830,6 +4076,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </View>
       </Modal>
 
+      {/* Pop-up Hướng dẫn sử dụng cho từng Card trên HomeScreen */}
+      <CardGuideModal
+        visible={Boolean(guideCardId && activeCardGuide)}
+        guide={activeCardGuide}
+        iconBg={activeGuideCard?.iconBg}
+        icon={activeGuideCard?.icon}
+        onClose={() => setGuideCardId(null)}
+        onOpenCard={
+          activeGuideCard && activeGuideCard.id !== 'SOS'
+            ? () => {
+                const target = activeGuideCard;
+                setGuideCardId(null);
+                target.onPress();
+              }
+            : undefined
+        }
+      />
+
       {/* Hộp thoại Đổi mật khẩu đơn giản (nhập mật khẩu cũ, mã hóa SHA-256) */}
       <ChangePasswordModal
         visible={showChangePassModal}
@@ -3950,6 +4214,13 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: 18,
     borderBottomRightRadius: 18,
   },
+  headerGradientMobileHome: {
+    paddingHorizontal: 10,
+    paddingTop: 6,
+    paddingBottom: 7,
+    borderBottomLeftRadius: 16,
+    borderBottomRightRadius: 16,
+  },
   headerInner: {
     width: '100%',
     maxWidth: 960,
@@ -3964,10 +4235,18 @@ const styles = StyleSheet.create({
   headerTopRowCompact: {
     marginBottom: 8,
   },
+  headerTopRowMobileHome: {
+    marginBottom: 5,
+  },
   headerBrandRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+  },
+  headerBrandInlineMobile: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 5,
   },
   miniLogoBadge: {
     width: 40,
@@ -3983,6 +4262,12 @@ const styles = StyleSheet.create({
     height: 28,
     borderRadius: 8,
   },
+  miniLogoBadgeMobileHome: {
+    width: 24,
+    height: 20,
+    borderRadius: 6,
+    padding: 2,
+  },
   miniLogoImg: {
     width: '100%',
     height: '100%',
@@ -3992,11 +4277,22 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: '800',
   },
+  headerAppTitleMobileHome: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '800',
+  },
   headerAppSub: {
     color: '#38BDF8',
     fontSize: 9.5,
     fontWeight: '700',
     letterSpacing: 0.7,
+  },
+  headerAppSubMobileHome: {
+    color: '#7DD3FC',
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.5,
   },
   headerRightActions: {
     flexDirection: 'row',
@@ -4014,6 +4310,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     position: 'relative',
   },
+  notifBellBtnMobileHome: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+  },
   notifBellBadge: {
     position: 'absolute',
     top: -3,
@@ -4027,6 +4328,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 3,
+  },
+  notifBellBadgeMobileHome: {
+    minWidth: 15,
+    height: 15,
+    borderRadius: 8,
+    top: -2,
+    right: -2,
+    borderWidth: 1,
   },
   notifBellBadgeText: {
     color: '#FFFFFF',
@@ -4078,6 +4387,11 @@ const styles = StyleSheet.create({
     padding: 8,
     borderRadius: 12,
   },
+  profileCardMobileHome: {
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 11,
+  },
   profileAvatar: {
     width: 44,
     height: 44,
@@ -4102,6 +4416,12 @@ const styles = StyleSheet.create({
     borderRadius: 19,
     marginRight: 8,
   },
+  profileAvatarMobileHome: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    marginRight: 8,
+  },
   profileAvatarText: {
     color: '#070F26',
     fontSize: 20,
@@ -4109,6 +4429,7 @@ const styles = StyleSheet.create({
   },
   profileInfo: {
     flex: 1,
+    minWidth: 0,
   },
   nameRoleRow: {
     flexDirection: 'row',
@@ -4116,10 +4437,18 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 6,
   },
+  nameRoleRowMobileHome: {
+    flexWrap: 'nowrap',
+    gap: 5,
+  },
   profileName: {
     color: '#E0F2FE',
     fontSize: 15,
     fontWeight: '600',
+  },
+  profileNameMobileHome: {
+    fontSize: 12.5,
+    flexShrink: 1,
   },
   profileNameBold: {
     color: '#FFFFFF',
@@ -4131,6 +4460,12 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 8,
   },
+  roleBadgeMobileHome: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 6,
+    flexShrink: 0,
+  },
   roleBadgeAdmin: {
     backgroundColor: '#F59E0B',
   },
@@ -4139,12 +4474,27 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '800',
   },
+  roleBadgeTextMobileHome: {
+    fontSize: 9.5,
+  },
   roleBadgeTextAdmin: {
     color: '#FFFFFF',
   },
   headerMetaBox: {
     marginTop: 5,
     gap: 3,
+  },
+  headerMetaRowMobileHome: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
+  },
+  headerMetaTextMobileHome: {
+    color: '#BAE6FD',
+    fontSize: 10.5,
+    fontWeight: '600',
+    flexShrink: 1,
   },
   headerTimeRow: {
     flexDirection: 'row',
@@ -4198,11 +4548,71 @@ const styles = StyleSheet.create({
     padding: 12,
     paddingBottom: 102,
   },
+  bodyContentMobileHome: {
+    paddingHorizontal: 10,
+    paddingTop: 8,
+    paddingBottom: 16,
+  },
   pageInner: {
     width: '100%',
     maxWidth: 960,
     alignSelf: 'center',
     minWidth: 0,
+  },
+  assignQuickStripMobile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 11,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    marginBottom: 7,
+    gap: 8,
+    shadowColor: '#0066FF',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
+    elevation: 1,
+  },
+  assignQuickIconBoxMobile: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    backgroundColor: '#0066FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  assignQuickInlineTextMobile: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 12,
+  },
+  assignQuickTitleMobile: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  assignQuickSubMobile: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: '#475569',
+  },
+  assignQuickBadgeMobile: {
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: '#EF4444',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 5,
+  },
+  assignQuickBadgeTextMobile: {
+    color: '#FFFFFF',
+    fontSize: 10.5,
+    fontWeight: '900',
   },
   assignQuickBanner: {
     flexDirection: 'row',
@@ -4368,8 +4778,8 @@ const styles = StyleSheet.create({
   },
   adminCardBadge: {
     position: 'absolute',
-    top: 10,
-    right: 10,
+    top: 40,
+    right: 8,
     backgroundColor: '#F59E0B',
     borderRadius: 6,
     paddingHorizontal: 6,
@@ -4383,6 +4793,38 @@ const styles = StyleSheet.create({
     fontSize: 9.5,
     fontWeight: '800',
     letterSpacing: 0.5,
+  },
+  compactAdminBadge: {
+    position: 'absolute',
+    top: 4,
+    left: 4,
+    backgroundColor: '#F59E0B',
+    borderRadius: 5,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    zIndex: 2,
+  },
+  compactAdminBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 8,
+    fontWeight: '800',
+  },
+  compactDevBadge: {
+    position: 'absolute',
+    top: 4,
+    left: 4,
+    backgroundColor: '#FEF3C7',
+    borderWidth: 0.8,
+    borderColor: '#FCD34D',
+    borderRadius: 5,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    zIndex: 2,
+  },
+  compactDevBadgeText: {
+    color: '#B45309',
+    fontSize: 8,
+    fontWeight: '800',
   },
   taskIconBox: {
     width: 44,
@@ -5191,7 +5633,7 @@ const styles = StyleSheet.create({
   },
   devBadge: {
     position: 'absolute',
-    top: 8,
+    top: 38,
     right: 8,
     backgroundColor: '#FEF3C7',
     borderWidth: 1,
@@ -5394,6 +5836,16 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     flexWrap: 'wrap',
   },
+  sectionHeaderRowMobileHome: {
+    flexWrap: 'nowrap',
+    marginBottom: 6,
+    gap: 6,
+  },
+  sectionTitleMobileHome: {
+    fontSize: 10.5,
+    letterSpacing: 0.5,
+    flexShrink: 1,
+  },
   sectionHeaderRight: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -5410,6 +5862,11 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 4,
+  },
+  sortCardsBtnMobileHome: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    gap: 3,
   },
   sortCardsBtnText: {
     fontSize: 11.5,
@@ -5429,6 +5886,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 9,
     marginBottom: 10,
+  },
+  editOrderBannerMobileHome: {
+    flexWrap: 'nowrap',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 10,
+    marginBottom: 6,
+    gap: 6,
   },
   editOrderBannerText: {
     fontSize: 12.5,
@@ -5477,10 +5942,18 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     maxWidth: 190,
   },
+  titleRolePillMobileHome: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    maxWidth: 118,
+  },
   titleRolePillText: {
     fontSize: 11,
     fontWeight: '700',
     color: '#0369A1',
+  },
+  titleRolePillTextMobileHome: {
+    fontSize: 9.5,
   },
   emptyPermissionCard: {
     backgroundColor: '#FFFFFF',

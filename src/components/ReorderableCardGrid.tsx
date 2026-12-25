@@ -10,13 +10,18 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { GripVertical } from 'lucide-react-native';
+import { CircleQuestionMark, GripVertical } from 'lucide-react-native';
 import { ChevronLeft, ChevronRight } from './AppIcon';
 import {
   HomeCardId,
   moveCardByOffset,
   reorderCardList,
 } from '../utils/homeCardOrder';
+import {
+  HomeGridMetrics,
+  computeExactSlotWidth,
+  computeHomeGridMetrics,
+} from '../utils/homeGridLayout';
 
 export interface HomeTaskCardItem {
   id: HomeCardId;
@@ -27,6 +32,8 @@ export interface HomeTaskCardItem {
   iconBg: string;
   icon: React.ReactNode;
   badge?: React.ReactNode;
+  compactBadge?: React.ReactNode;
+  hasGuide?: boolean;
   onPress: () => void;
 }
 
@@ -35,9 +42,11 @@ interface ReorderableCardGridProps {
   isEditMode: boolean;
   isCompactMobile: boolean;
   isWideWeb: boolean;
+  gridMetrics?: HomeGridMetrics;
   onEnterEditMode: () => void;
   onReorder: (nextIds: HomeCardId[]) => void;
   onDraggingChange?: (dragging: boolean) => void;
+  onPressGuide?: (item: HomeTaskCardItem) => void;
 }
 
 interface SlotRect {
@@ -134,6 +143,8 @@ interface NativeDraggableCardProps {
   isEditMode: boolean;
   isCompactMobile: boolean;
   isWideWeb: boolean;
+  metrics: HomeGridMetrics;
+  slotWidthStyle: { width: number | string };
   isDraggingThis: boolean;
   onLayoutRect: (id: HomeCardId, rect: SlotRect) => void;
   onStartDrag: (id: HomeCardId) => void;
@@ -141,6 +152,7 @@ interface NativeDraggableCardProps {
   onEndDrag: () => void;
   onMoveOffset: (index: number, delta: -1 | 1) => void;
   onEnterEditMode: () => void;
+  onPressGuide?: (item: HomeTaskCardItem) => void;
   renderCardContent: (item: HomeTaskCardItem, index: number, total: number) => React.ReactNode;
 }
 
@@ -150,15 +162,19 @@ const NativeDraggableCard: React.FC<NativeDraggableCardProps> = ({
   total,
   isEditMode,
   isCompactMobile,
-  isWideWeb,
+  metrics,
+  slotWidthStyle,
   isDraggingThis,
   onLayoutRect,
   onStartDrag,
   onMoveDrag,
   onEndDrag,
   onEnterEditMode,
+  onPressGuide,
   renderCardContent,
 }) => {
+  const isMobileTile = metrics.isMobileOneScreenTile;
+  const is4Col = metrics.mode === 'mobile-4col';
   const pan = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
   const latestRef = useRef({
     id: item.id,
@@ -215,9 +231,7 @@ const NativeDraggableCard: React.FC<NativeDraggableCardProps> = ({
       onLayout={handleLayout}
       {...(isEditMode ? panResponder.panHandlers : {})}
       style={[
-        styles.cardSlot,
-        isCompactMobile && styles.cardSlotCompact,
-        isWideWeb && styles.cardSlotWide,
+        slotWidthStyle as any,
         isDraggingThis && styles.nativeDraggingSlot,
         isDraggingThis && {
           transform: [
@@ -233,24 +247,71 @@ const NativeDraggableCard: React.FC<NativeDraggableCardProps> = ({
         isDragging={isDraggingThis}
         index={index}
       >
-        <TouchableOpacity
+        <View
           style={[
             styles.taskCard,
             isCompactMobile && styles.taskCardCompact,
+            isMobileTile && styles.taskCardMobileTile,
+            is4Col && styles.taskCardMobileTile4Col,
+            { minHeight: metrics.tileMinHeight },
             isEditMode && styles.taskCardEditing,
             isDraggingThis && styles.taskCardLifted,
           ]}
-          activeOpacity={isEditMode ? 0.96 : 0.85}
-          delayLongPress={LONG_PRESS_MS}
-          onLongPress={() => {
-            if (!isEditMode) onEnterEditMode();
-          }}
-          onPress={() => {
-            if (!isEditMode) item.onPress();
-          }}
         >
-          {renderCardContent(item, index, total)}
-        </TouchableOpacity>
+          <TouchableOpacity
+            style={[
+              styles.taskCardPressArea,
+              isCompactMobile && styles.taskCardPressAreaCompact,
+              isMobileTile && styles.taskCardPressAreaMobileTile,
+              is4Col && styles.taskCardPressAreaMobileTile4Col,
+              { minHeight: metrics.tileMinHeight },
+              isEditMode &&
+                (isMobileTile
+                  ? styles.taskCardPressAreaEditingMobileTile
+                  : styles.taskCardPressAreaEditing),
+            ]}
+            activeOpacity={isEditMode ? 0.96 : 0.85}
+            delayLongPress={LONG_PRESS_MS}
+            onLongPress={() => {
+              if (!isEditMode) onEnterEditMode();
+            }}
+            onPress={() => {
+              if (!isEditMode) item.onPress();
+            }}
+          >
+            {renderCardContent(item, index, total)}
+          </TouchableOpacity>
+
+          {!isEditMode && onPressGuide && item.hasGuide !== false && (
+            <TouchableOpacity
+              style={[
+                styles.guideIconBtn,
+                isCompactMobile && styles.guideIconBtnCompact,
+                isMobileTile && {
+                  top: is4Col ? 3 : 4,
+                  right: is4Col ? 3 : 4,
+                  width: metrics.guideBtnSize,
+                  height: metrics.guideBtnSize,
+                  borderRadius: metrics.guideBtnSize / 2,
+                },
+              ]}
+              activeOpacity={0.75}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel={`Hướng dẫn sử dụng ${item.title}`}
+              onPress={(e: any) => {
+                e?.stopPropagation?.();
+                onPressGuide(item);
+              }}
+            >
+              <CircleQuestionMark
+                size={metrics.guideIconSize}
+                color="#0066FF"
+                strokeWidth={2.2}
+              />
+            </TouchableOpacity>
+          )}
+        </View>
       </JiggleCardWrapper>
     </Animated.View>
   );
@@ -261,12 +322,47 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
   isEditMode,
   isCompactMobile,
   isWideWeb,
+  gridMetrics,
   onEnterEditMode,
   onReorder,
   onDraggingChange,
+  onPressGuide,
 }) => {
   const [webDrag, setWebDrag] = useState<WebDragState | null>(null);
   const [nativeDragId, setNativeDragId] = useState<HomeCardId | null>(null);
+  const [gridContainerWidth, setGridContainerWidth] = useState<number>(0);
+
+  const metrics = useMemo<HomeGridMetrics>(() => {
+    if (gridMetrics) return gridMetrics;
+    return computeHomeGridMetrics({
+      width: isWideWeb ? 960 : isCompactMobile ? 375 : 420,
+      height: 760,
+      cardCount: items.length,
+      isEditing: isEditMode,
+    });
+  }, [gridMetrics, isWideWeb, isCompactMobile, items.length, isEditMode]);
+
+  const isMobileTile = metrics.isMobileOneScreenTile;
+  const is4Col = metrics.mode === 'mobile-4col';
+
+  const slotWidthStyle = useMemo<{ width: number | string }>(() => {
+    const exactPx = computeExactSlotWidth(
+      gridContainerWidth,
+      metrics.columns,
+      metrics.gap
+    );
+    if (exactPx !== null) {
+      return { width: exactPx };
+    }
+    return { width: metrics.fallbackSlotWidthPercent };
+  }, [gridContainerWidth, metrics.columns, metrics.gap, metrics.fallbackSlotWidthPercent]);
+
+  const handleGridLayout = useCallback((e: LayoutChangeEvent) => {
+    const nextW = Math.floor(e.nativeEvent.layout.width);
+    if (nextW > 0) {
+      setGridContainerWidth((prev) => (Math.abs(prev - nextW) >= 1 ? nextW : prev));
+    }
+  }, []);
 
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -504,29 +600,77 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
     (item: HomeTaskCardItem, index: number, total: number, isGhost = false) => {
       const canMovePrev = index > 0;
       const canMoveNext = index < total - 1;
+      const activeBadge = isMobileTile ? item.compactBadge || null : item.badge;
 
       return (
         <>
-          {!isEditMode && item.badge}
+          {!isEditMode && activeBadge}
 
           {isEditMode && (
-            <View style={styles.editTopOverlay}>
-              <View style={styles.gripBadge}>
-                <GripVertical size={13} color="#0066FF" strokeWidth={2.4} />
+            <View
+              style={[
+                styles.editTopOverlay,
+                isMobileTile && styles.editTopOverlayMobileTile,
+              ]}
+            >
+              <View
+                style={[
+                  styles.gripBadge,
+                  isMobileTile && styles.gripBadgeMobileTile,
+                ]}
+              >
+                <GripVertical
+                  size={isMobileTile ? 10.5 : 13}
+                  color="#0066FF"
+                  strokeWidth={2.4}
+                />
               </View>
-              <View style={styles.orderIndexBadge}>
-                <Text style={styles.orderIndexText}>{index + 1}</Text>
+              <View
+                style={[
+                  styles.orderIndexBadge,
+                  isMobileTile && styles.orderIndexBadgeMobileTile,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.orderIndexText,
+                    isMobileTile && styles.orderIndexTextMobileTile,
+                  ]}
+                >
+                  {index + 1}
+                </Text>
               </View>
             </View>
           )}
 
-          <View style={[styles.taskIconBox, { backgroundColor: item.iconBg }]}>
+          <View
+            style={[
+              styles.taskIconBox,
+              {
+                backgroundColor: item.iconBg,
+                width: metrics.iconBoxSize,
+                height: metrics.iconBoxSize,
+                borderRadius: is4Col ? 10 : isMobileTile ? 11 : 12,
+                marginBottom: is4Col ? 4 : isMobileTile ? 5 : 10,
+              },
+            ]}
+          >
             {item.icon}
           </View>
-          <Text style={styles.taskCardTitle} numberOfLines={2}>
+          <Text
+            style={[
+              styles.taskCardTitle,
+              {
+                fontSize: metrics.titleFontSize,
+                lineHeight: metrics.titleLineHeight,
+              },
+              isMobileTile && styles.taskCardTitleMobileTile,
+            ]}
+            numberOfLines={2}
+          >
             {item.title}
           </Text>
-          {Boolean(item.desc) && (
+          {metrics.showDesc && Boolean(item.desc) && (
             <Text
               style={[
                 styles.taskCardDesc,
@@ -541,7 +685,10 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
 
           {isEditMode && !isGhost && (
             <View
-              style={styles.quickMoveRow}
+              style={[
+                styles.quickMoveRow,
+                isMobileTile && styles.quickMoveRowMobileTile,
+              ]}
               {...(Platform.OS === 'web'
                 ? ({ dataSet: { noDrag: 'true' } } as any)
                 : {})}
@@ -549,6 +696,7 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
               <TouchableOpacity
                 style={[
                   styles.quickMoveBtn,
+                  isMobileTile && styles.quickMoveBtnMobileTile,
                   !canMovePrev && styles.quickMoveBtnDisabled,
                 ]}
                 disabled={!canMovePrev}
@@ -557,14 +705,17 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
                 hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
               >
                 <ChevronLeft
-                  size={15}
+                  size={isMobileTile ? 13 : 15}
                   color={canMovePrev ? '#0066FF' : '#CBD5E1'}
                 />
               </TouchableOpacity>
-              <Text style={styles.quickMoveHint}>Kéo thả</Text>
+              {!isMobileTile && (
+                <Text style={styles.quickMoveHint}>Kéo thả</Text>
+              )}
               <TouchableOpacity
                 style={[
                   styles.quickMoveBtn,
+                  isMobileTile && styles.quickMoveBtnMobileTile,
                   !canMoveNext && styles.quickMoveBtnDisabled,
                 ]}
                 disabled={!canMoveNext}
@@ -573,7 +724,7 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
                 hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
               >
                 <ChevronRight
-                  size={15}
+                  size={isMobileTile ? 13 : 15}
                   color={canMoveNext ? '#0066FF' : '#CBD5E1'}
                 />
               </TouchableOpacity>
@@ -582,7 +733,7 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
         </>
       );
     },
-    [isEditMode, handleMoveOffset]
+    [isEditMode, handleMoveOffset, isMobileTile, is4Col, metrics]
   );
 
   const draggedWebItem =
@@ -595,9 +746,10 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
 
   return (
     <View
+      onLayout={handleGridLayout}
       style={[
         styles.gridContainer,
-        isCompactMobile && { gap: 8 },
+        { gap: metrics.gap },
       ]}
     >
       {items.map((item, index) => {
@@ -611,6 +763,8 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
               isEditMode={isEditMode}
               isCompactMobile={isCompactMobile}
               isWideWeb={isWideWeb}
+              metrics={metrics}
+              slotWidthStyle={slotWidthStyle}
               isDraggingThis={nativeDragId === item.id}
               onLayoutRect={handleNativeLayout}
               onStartDrag={handleNativeStartDrag}
@@ -618,6 +772,7 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
               onEndDrag={handleNativeEndDrag}
               onMoveOffset={handleMoveOffset}
               onEnterEditMode={onEnterEditMode}
+              onPressGuide={onPressGuide}
               renderCardContent={(it, idx, tot) => renderCardInner(it, idx, tot)}
             />
           );
@@ -637,9 +792,7 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
             key={item.id}
             {...webSlotProps}
             style={[
-              styles.cardSlot,
-              isCompactMobile && styles.cardSlotCompact,
-              isWideWeb && styles.cardSlotWide,
+              slotWidthStyle as any,
               isEditMode && (styles.webDraggableSlot as any),
             ]}
           >
@@ -648,24 +801,75 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
               isDragging={isWebPlaceholder}
               index={index}
             >
-              <TouchableOpacity
+              <View
                 style={[
                   styles.taskCard,
                   isCompactMobile && styles.taskCardCompact,
+                  isMobileTile && styles.taskCardMobileTile,
+                  is4Col && styles.taskCardMobileTile4Col,
+                  { minHeight: metrics.tileMinHeight },
                   isEditMode && styles.taskCardEditing,
                   isWebPlaceholder && styles.taskCardPlaceholder,
                 ]}
-                activeOpacity={isEditMode ? 1 : 0.85}
-                delayLongPress={LONG_PRESS_MS}
-                onLongPress={() => {
-                  if (!isEditMode) onEnterEditMode();
-                }}
-                onPress={() => {
-                  if (!isEditMode) item.onPress();
-                }}
               >
-                {renderCardInner(item, index, items.length)}
-              </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.taskCardPressArea,
+                    isCompactMobile && styles.taskCardPressAreaCompact,
+                    isMobileTile && styles.taskCardPressAreaMobileTile,
+                    is4Col && styles.taskCardPressAreaMobileTile4Col,
+                    { minHeight: metrics.tileMinHeight },
+                    isEditMode &&
+                      (isMobileTile
+                        ? styles.taskCardPressAreaEditingMobileTile
+                        : styles.taskCardPressAreaEditing),
+                  ]}
+                  activeOpacity={isEditMode ? 1 : 0.85}
+                  delayLongPress={LONG_PRESS_MS}
+                  onLongPress={() => {
+                    if (!isEditMode) onEnterEditMode();
+                  }}
+                  onPress={() => {
+                    if (!isEditMode) item.onPress();
+                  }}
+                >
+                  {renderCardInner(item, index, items.length)}
+                </TouchableOpacity>
+
+                {!isEditMode && onPressGuide && item.hasGuide !== false && (
+                  <TouchableOpacity
+                    style={[
+                      styles.guideIconBtn,
+                      isCompactMobile && styles.guideIconBtnCompact,
+                      isMobileTile && {
+                        top: is4Col ? 3 : 4,
+                        right: is4Col ? 3 : 4,
+                        width: metrics.guideBtnSize,
+                        height: metrics.guideBtnSize,
+                        borderRadius: metrics.guideBtnSize / 2,
+                      },
+                    ]}
+                    activeOpacity={0.75}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Hướng dẫn sử dụng ${item.title}`}
+                    {...({
+                      dataSet: { noDrag: 'true' },
+                      title: `Hướng dẫn sử dụng ${item.title}`,
+                    } as any)}
+                    onPress={(e: any) => {
+                      e?.stopPropagation?.();
+                      onPressGuide(item);
+                    }}
+                  >
+                    <CircleQuestionMark
+                      size={metrics.guideIconSize}
+                      color="#0066FF"
+                      strokeWidth={2.2}
+                    />
+                  </TouchableOpacity>
+                )}
+              </View>
             </JiggleCardWrapper>
           </View>
         );
@@ -677,6 +881,7 @@ export const ReorderableCardGrid: React.FC<ReorderableCardGridProps> = ({
           pointerEvents="none"
           style={[
             styles.webGhostCard as any,
+            isMobileTile && (styles.webGhostCardMobileTile as any),
             {
               left: webDrag.clientX - webDrag.grabOffsetX,
               top: webDrag.clientY - webDrag.grabOffsetY,
@@ -726,7 +931,6 @@ const styles = StyleSheet.create({
     width: '100%',
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
-    padding: 14,
     borderWidth: 1,
     borderColor: '#E2E8F0',
     elevation: 2,
@@ -735,21 +939,83 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.05,
     shadowRadius: 6,
     minHeight: 104,
-    justifyContent: 'flex-start',
     position: 'relative',
   },
   taskCardCompact: {
-    padding: 12,
     borderRadius: 14,
     minHeight: 96,
+  },
+  taskCardMobileTile: {
+    borderRadius: 14,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
+    elevation: 1,
+  },
+  taskCardMobileTile4Col: {
+    borderRadius: 12,
+  },
+  taskCardPressArea: {
+    width: '100%',
+    padding: 14,
+    minHeight: 104,
+    justifyContent: 'flex-start',
+    position: 'relative',
+  },
+  taskCardPressAreaCompact: {
+    padding: 12,
+    minHeight: 96,
+  },
+  taskCardPressAreaMobileTile: {
+    paddingHorizontal: 6,
+    paddingTop: 10,
+    paddingBottom: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  taskCardPressAreaMobileTile4Col: {
+    paddingHorizontal: 4,
+    paddingTop: 8,
+    paddingBottom: 6,
+  },
+  taskCardPressAreaEditing: {
+    paddingTop: 26,
+    paddingBottom: 10,
+  },
+  taskCardPressAreaEditingMobileTile: {
+    paddingHorizontal: 4,
+    paddingTop: 21,
+    paddingBottom: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  guideIconBtn: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    zIndex: 6,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...(Platform.OS === 'web' ? ({ cursor: 'pointer' } as any) : {}),
+  },
+  guideIconBtnCompact: {
+    top: 7,
+    right: 7,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
   },
   taskCardEditing: {
     borderWidth: 1.5,
     borderStyle: 'dashed',
     borderColor: '#3B82F6',
     backgroundColor: '#F8FBFF',
-    paddingTop: 26,
-    paddingBottom: 10,
   },
   taskCardPlaceholder: {
     opacity: 0.28,
@@ -776,6 +1042,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     zIndex: 2,
   },
+  editTopOverlayMobileTile: {
+    top: 3,
+    left: 4,
+    right: 4,
+  },
   gripBadge: {
     width: 22,
     height: 22,
@@ -783,6 +1054,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#EFF6FF',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  gripBadgeMobileTile: {
+    width: 17,
+    height: 17,
+    borderRadius: 5,
   },
   orderIndexBadge: {
     minWidth: 20,
@@ -793,10 +1069,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  orderIndexBadgeMobileTile: {
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    paddingHorizontal: 3,
+  },
   orderIndexText: {
     fontSize: 10.5,
     fontWeight: '800',
     color: '#FFFFFF',
+  },
+  orderIndexTextMobileTile: {
+    fontSize: 9,
   },
   taskIconBox: {
     width: 44,
@@ -811,6 +1096,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#0F172A',
     marginBottom: 4,
+  },
+  taskCardTitleMobileTile: {
+    textAlign: 'center',
+    marginBottom: 0,
+    width: '100%',
   },
   taskCardDesc: {
     fontSize: 12,
@@ -827,6 +1117,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 6,
   },
+  quickMoveRowMobileTile: {
+    marginTop: 5,
+    paddingTop: 4,
+    width: '100%',
+    justifyContent: 'center',
+    gap: 5,
+  },
   quickMoveBtn: {
     width: 30,
     height: 26,
@@ -836,6 +1133,12 @@ const styles = StyleSheet.create({
     borderColor: '#BFDBFE',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  quickMoveBtnMobileTile: {
+    flex: 1,
+    maxWidth: 34,
+    height: 21,
+    borderRadius: 6,
   },
   quickMoveBtnDisabled: {
     backgroundColor: '#F8FAFC',
@@ -861,5 +1164,13 @@ const styles = StyleSheet.create({
     shadowRadius: 22,
     transform: [{ scale: 1.04 }],
     cursor: 'grabbing',
+  } as any,
+  webGhostCardMobileTile: {
+    borderRadius: 14,
+    paddingHorizontal: 6,
+    paddingTop: 21,
+    paddingBottom: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
   } as any,
 });
