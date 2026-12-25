@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Image,
   Linking,
+  Modal,
   Platform,
   ScrollView,
   Share,
@@ -19,9 +20,12 @@ import { MessageSquareText, PhoneCall, Upload } from 'lucide-react-native';
 import {
   AlertCircle,
   ArrowLeft,
+  Calendar,
   Camera,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   Clock,
   Copy,
@@ -37,13 +41,21 @@ import { Alert } from '../utils/alert';
 import { normalizePickedImageToDataUri } from '../utils/imageUploadHelper';
 import { EmployeeProfile } from '../services/sheetAuthService';
 import {
+  addDaysToHtBtIso,
   appendHtBtRecentHistory,
   buildCustomerUnreachableSms,
+  buildHtBtIsoDate,
+  formatHtBtIsoToVn,
+  getHtBtTodayIso,
+  getHtBtVnDateParts,
   HT_BT_TASK_LABEL,
   HtTruocBtSauCause,
   HtTruocBtSauHistoryEntry,
+  isRescheduleCause,
   isUnreachableCause,
+  isValidHtBtIsoDate,
   loadHtBtRecentHistory,
+  normalizeHtBtRescheduleTime,
   normalizeHtBtShd,
   submitHtTruocBtSau,
   validateHtTruocBtSauForm,
@@ -54,6 +66,412 @@ interface HtTruocBtSauViewProps {
   profile: EmployeeProfile;
   onBack: () => void;
 }
+
+const WEEKDAY_LABELS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+const QUICK_TIME_SLOTS = [
+  '08:00',
+  '09:00',
+  '10:00',
+  '14:00',
+  '15:00',
+  '16:00',
+  '17:00',
+  '19:00',
+];
+const HOUR_OPTIONS = Array.from({ length: 24 }, (_, i) =>
+  i < 10 ? `0${i}` : String(i)
+);
+const MINUTE_OPTIONS = Array.from({ length: 60 }, (_, i) =>
+  i < 10 ? `0${i}` : String(i)
+);
+
+/* ===================== Modal Chọn Ngày Hẹn Lại (Web & Mobile) ===================== */
+
+interface RescheduleDateModalProps {
+  visible: boolean;
+  valueIso: string;
+  onSelect: (iso: string) => void;
+  onClear: () => void;
+  onClose: () => void;
+}
+
+const RescheduleDateModal: React.FC<RescheduleDateModalProps> = ({
+  visible,
+  valueIso,
+  onSelect,
+  onClear,
+  onClose,
+}) => {
+  const todayIso = useMemo(() => getHtBtTodayIso(), [visible]);
+  const tomorrowIso = useMemo(() => addDaysToHtBtIso(todayIso, 1), [todayIso]);
+  const dayAfterIso = useMemo(() => addDaysToHtBtIso(todayIso, 2), [todayIso]);
+
+  const [viewYear, setViewYear] = useState<number>(() => getHtBtVnDateParts().year);
+  const [viewMonth, setViewMonth] = useState<number>(() => getHtBtVnDateParts().month);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (isValidHtBtIsoDate(valueIso)) {
+      const [y, m] = valueIso.split('-').map(Number);
+      setViewYear(y);
+      setViewMonth(m);
+    } else {
+      const now = getHtBtVnDateParts();
+      setViewYear(now.year);
+      setViewMonth(now.month);
+    }
+  }, [visible, valueIso]);
+
+  const calendarCells = useMemo(() => {
+    const firstDow = new Date(Date.UTC(viewYear, viewMonth - 1, 1)).getUTCDay();
+    const leadingBlanks = (firstDow + 6) % 7;
+    const daysInMonth = new Date(Date.UTC(viewYear, viewMonth, 0)).getUTCDate();
+    const cells: Array<{ key: string; day: number | null; iso: string }> = [];
+
+    for (let i = 0; i < leadingBlanks; i++) {
+      cells.push({ key: `b-${i}`, day: null, iso: '' });
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = buildHtBtIsoDate(viewYear, viewMonth, d);
+      cells.push({ key: iso, day: d, iso });
+    }
+    const rem = cells.length % 7;
+    if (rem !== 0) {
+      for (let i = 0; i < 7 - rem; i++) {
+        cells.push({ key: `e-${i}`, day: null, iso: '' });
+      }
+    }
+    return cells;
+  }, [viewYear, viewMonth]);
+
+  const shiftMonth = (delta: number) => {
+    const next = new Date(Date.UTC(viewYear, viewMonth - 1 + delta, 1));
+    setViewYear(next.getUTCFullYear());
+    setViewMonth(next.getUTCMonth() + 1);
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <TouchableOpacity
+        style={styles.modalBackdrop}
+        activeOpacity={1}
+        onPress={onClose}
+      >
+        <TouchableOpacity
+          activeOpacity={1}
+          style={styles.pickerCard}
+          onPress={() => {}}
+        >
+          <View style={styles.pickerHeader}>
+            <View style={styles.pickerHeaderLeft}>
+              <Calendar size={17} color="#0066FF" />
+              <Text style={styles.pickerTitle}>Chọn ngày hẹn lại</Text>
+            </View>
+            <TouchableOpacity
+              style={styles.pickerCloseBtn}
+              onPress={onClose}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <X size={18} color="#475569" />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.quickChipRow}>
+            {[
+              { label: 'Hôm nay', iso: todayIso },
+              { label: 'Ngày mai', iso: tomorrowIso },
+              { label: 'Ngày kia', iso: dayAfterIso },
+            ].map((chip) => {
+              const active = valueIso === chip.iso;
+              return (
+                <TouchableOpacity
+                  key={chip.label}
+                  style={[styles.quickChip, active && styles.quickChipActive]}
+                  onPress={() => {
+                    onSelect(chip.iso);
+                    onClose();
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.quickChipText,
+                      active && styles.quickChipTextActive,
+                    ]}
+                  >
+                    {chip.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <View style={styles.calendarNavRow}>
+            <TouchableOpacity
+              style={styles.calendarNavBtn}
+              onPress={() => shiftMonth(-1)}
+            >
+              <ChevronLeft size={18} color="#0F172A" />
+            </TouchableOpacity>
+            <Text style={styles.calendarMonthLabel}>
+              Tháng {viewMonth} / {viewYear}
+            </Text>
+            <TouchableOpacity
+              style={styles.calendarNavBtn}
+              onPress={() => shiftMonth(1)}
+            >
+              <ChevronRight size={18} color="#0F172A" />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.calendarWeekRow}>
+            {WEEKDAY_LABELS.map((w) => (
+              <Text key={w} style={styles.calendarWeekText}>
+                {w}
+              </Text>
+            ))}
+          </View>
+
+          <View style={styles.calendarGrid}>
+            {calendarCells.map((cell) => {
+              if (!cell.day) {
+                return <View key={cell.key} style={styles.calendarCellWrap} />;
+              }
+              const isSelected = cell.iso === valueIso;
+              const isToday = cell.iso === todayIso;
+              return (
+                <View key={cell.key} style={styles.calendarCellWrap}>
+                  <TouchableOpacity
+                    style={[
+                      styles.calendarDayBtn,
+                      isToday && !isSelected && styles.calendarDayToday,
+                      isSelected && styles.calendarDaySelected,
+                    ]}
+                    onPress={() => {
+                      onSelect(cell.iso);
+                      onClose();
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Text
+                      style={[
+                        styles.calendarDayText,
+                        isToday && !isSelected && styles.calendarDayTodayText,
+                        isSelected && styles.calendarDaySelectedText,
+                      ]}
+                    >
+                      {cell.day}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })}
+          </View>
+
+          <View style={styles.pickerFooter}>
+            <TouchableOpacity
+              style={styles.pickerGhostBtn}
+              onPress={() => {
+                onClear();
+                onClose();
+              }}
+            >
+              <Text style={styles.pickerGhostBtnText}>Xóa ngày</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.pickerPrimaryBtn}
+              onPress={() => {
+                onSelect(todayIso);
+                onClose();
+              }}
+            >
+              <Text style={styles.pickerPrimaryBtnText}>Hôm nay</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </TouchableOpacity>
+    </Modal>
+  );
+};
+
+/* ===================== Modal Chọn Giờ Hẹn Lại (Web & Mobile) ===================== */
+
+interface RescheduleTimeModalProps {
+  visible: boolean;
+  valueTime: string;
+  onSelect: (time: string) => void;
+  onClear: () => void;
+  onClose: () => void;
+}
+
+const RescheduleTimeModal: React.FC<RescheduleTimeModalProps> = ({
+  visible,
+  valueTime,
+  onSelect,
+  onClear,
+  onClose,
+}) => {
+  const [hour, setHour] = useState('09');
+  const [minute, setMinute] = useState('00');
+
+  useEffect(() => {
+    if (!visible) return;
+    const norm = normalizeHtBtRescheduleTime(valueTime);
+    if (norm) {
+      const [h, m] = norm.split(':');
+      setHour(h);
+      setMinute(m);
+    } else {
+      setHour('09');
+      setMinute('00');
+    }
+  }, [visible, valueTime]);
+
+  const currentSelection = `${hour}:${minute}`;
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <TouchableOpacity
+        style={styles.modalBackdrop}
+        activeOpacity={1}
+        onPress={onClose}
+      >
+        <TouchableOpacity
+          activeOpacity={1}
+          style={styles.pickerCard}
+          onPress={() => {}}
+        >
+          <View style={styles.pickerHeader}>
+            <View style={styles.pickerHeaderLeft}>
+              <Clock size={17} color="#0066FF" />
+              <Text style={styles.pickerTitle}>Chọn giờ hẹn lại</Text>
+            </View>
+            <TouchableOpacity
+              style={styles.pickerCloseBtn}
+              onPress={onClose}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <X size={18} color="#475569" />
+            </TouchableOpacity>
+          </View>
+
+          <Text style={styles.timeSectionLabel}>Khung giờ gợi ý nhanh</Text>
+          <View style={styles.quickTimeGrid}>
+            {QUICK_TIME_SLOTS.map((slot) => {
+              const active = currentSelection === slot;
+              return (
+                <TouchableOpacity
+                  key={slot}
+                  style={[styles.quickChip, active && styles.quickChipActive]}
+                  onPress={() => {
+                    onSelect(slot);
+                    onClose();
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.quickChipText,
+                      active && styles.quickChipTextActive,
+                    ]}
+                  >
+                    {slot}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <Text style={styles.timeSectionLabel}>Hoặc chọn giờ / phút chi tiết</Text>
+          <View style={styles.timeColumnsWrap}>
+            <View style={styles.timeColumn}>
+              <Text style={styles.timeColumnTitle}>Giờ</Text>
+              <ScrollView
+                style={styles.timeList}
+                showsVerticalScrollIndicator={false}
+              >
+                {HOUR_OPTIONS.map((h) => {
+                  const active = h === hour;
+                  return (
+                    <TouchableOpacity
+                      key={h}
+                      style={[
+                        styles.timeCell,
+                        active && styles.timeCellActive,
+                      ]}
+                      onPress={() => setHour(h)}
+                    >
+                      <Text
+                        style={[
+                          styles.timeCellText,
+                          active && styles.timeCellTextActive,
+                        ]}
+                      >
+                        {h} giờ
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+
+            <View style={styles.timeColumn}>
+              <Text style={styles.timeColumnTitle}>Phút</Text>
+              <ScrollView
+                style={styles.timeList}
+                showsVerticalScrollIndicator={false}
+              >
+                {MINUTE_OPTIONS.map((m) => {
+                  const active = m === minute;
+                  return (
+                    <TouchableOpacity
+                      key={m}
+                      style={[
+                        styles.timeCell,
+                        active && styles.timeCellActive,
+                      ]}
+                      onPress={() => setMinute(m)}
+                    >
+                      <Text
+                        style={[
+                          styles.timeCellText,
+                          active && styles.timeCellTextActive,
+                        ]}
+                      >
+                        {m} phút
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          </View>
+
+          <View style={styles.pickerFooter}>
+            <TouchableOpacity
+              style={styles.pickerGhostBtn}
+              onPress={() => {
+                onClear();
+                onClose();
+              }}
+            >
+              <Text style={styles.pickerGhostBtnText}>Xóa giờ</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.pickerPrimaryBtn}
+              onPress={() => {
+                onSelect(currentSelection);
+                onClose();
+              }}
+            >
+              <Text style={styles.pickerPrimaryBtnText}>
+                Xác nhận ({currentSelection})
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </TouchableOpacity>
+    </Modal>
+  );
+};
 
 async function copySmsCrossPlatform(text: string): Promise<'copied' | 'shared' | 'failed'> {
   if (Platform.OS === 'web') {
@@ -114,6 +532,11 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
 
   const [shd, setShd] = useState('');
   const [cause, setCause] = useState<HtTruocBtSauCause | ''>('');
+  const [rescheduleDateIso, setRescheduleDateIso] = useState('');
+  const [rescheduleTime, setRescheduleTime] = useState('');
+  const [showDateModal, setShowDateModal] = useState(false);
+  const [showTimeModal, setShowTimeModal] = useState(false);
+
   const [image1PreviewUri, setImage1PreviewUri] = useState('');
   const [image1DataUri, setImage1DataUri] = useState('');
   const [image2PreviewUri, setImage2PreviewUri] = useState('');
@@ -127,6 +550,8 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
     id: string;
     shd: string;
     cause: string;
+    rescheduleDate?: string;
+    rescheduleTime?: string;
   } | null>(null);
   const [recentHistory, setRecentHistory] = useState<HtTruocBtSauHistoryEntry[]>([]);
 
@@ -140,6 +565,7 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
     };
   }, [profile.email]);
 
+  const isRescheduled = useMemo(() => isRescheduleCause(cause), [cause]);
   const isUnreachable = useMemo(() => isUnreachableCause(cause), [cause]);
 
   const suggestedSmsText = useMemo(
@@ -147,13 +573,23 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
     [profile.name]
   );
 
-  // Tự ẩn gợi ý tin nhắn khi chuyển sang nguyên nhân khác
+  // Tự ẩn gợi ý tin nhắn khi không chọn "KH liên hệ không được"
   useEffect(() => {
     if (!isUnreachable) {
       setShowSmsSuggestion(false);
       setSmsActionFeedback('');
     }
   }, [isUnreachable]);
+
+  // Tự xóa ngày/giờ hẹn lại khi không chọn "KHG hẹn lại"
+  useEffect(() => {
+    if (!isRescheduled) {
+      setRescheduleDateIso('');
+      setRescheduleTime('');
+      setShowDateModal(false);
+      setShowTimeModal(false);
+    }
+  }, [isRescheduled]);
 
   const handleShdChange = useCallback((raw: string) => {
     setShd(String(raw || '').toUpperCase());
@@ -280,10 +716,24 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
     const items: string[] = [];
     if (!normalizeHtBtShd(shd)) items.push('SHD');
     if (!cause) items.push('Nguyên nhân');
+    if (isRescheduled && !isValidHtBtIsoDate(rescheduleDateIso)) {
+      items.push('Ngày hẹn lại');
+    }
+    if (isRescheduled && !normalizeHtBtRescheduleTime(rescheduleTime)) {
+      items.push('Giờ hẹn lại');
+    }
     if (!image1DataUri) items.push('Ảnh cuộc gọi KH');
     if (!image2DataUri) items.push('Ảnh tin nhắn cho KH');
     return items;
-  }, [shd, cause, image1DataUri, image2DataUri]);
+  }, [
+    shd,
+    cause,
+    isRescheduled,
+    rescheduleDateIso,
+    rescheduleTime,
+    image1DataUri,
+    image2DataUri,
+  ]);
 
   const handleSubmit = useCallback(async () => {
     if (submitting) return;
@@ -293,10 +743,15 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
       cause,
       image1DataUri,
       image2DataUri,
+      rescheduleDateIso,
+      rescheduleTime,
     });
 
     if (!validation.ok || !validation.normalizedCause) {
-      Alert.alert('Thiếu hoặc sai thông tin', validation.error || 'Vui lòng kiểm tra lại dữ liệu.');
+      Alert.alert(
+        'Thiếu hoặc sai thông tin',
+        validation.error || 'Vui lòng kiểm tra lại dữ liệu.'
+      );
       return;
     }
 
@@ -311,6 +766,8 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
         cause: validation.normalizedCause,
         image1DataUri,
         image2DataUri,
+        rescheduleDateIso,
+        rescheduleTime,
       });
 
       if (!res.ok) {
@@ -324,11 +781,15 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
       const submittedId = res.id || 'Mới';
       const submittedShd = res.shd || validation.normalizedShd;
       const submittedCause = res.cause || validation.normalizedCause;
+      const submittedDate = res.rescheduleDate || '';
+      const submittedTime = res.rescheduleTime || '';
 
       setLastSuccess({
         id: submittedId,
         shd: submittedShd,
         cause: submittedCause,
+        rescheduleDate: submittedDate,
+        rescheduleTime: submittedTime,
       });
 
       const updatedHistory = await appendHtBtRecentHistory(profile.email, {
@@ -337,12 +798,16 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
         cause: submittedCause,
         task: HT_BT_TASK_LABEL,
         submittedAt: new Date().toISOString(),
+        rescheduleDate: submittedDate,
+        rescheduleTime: submittedTime,
       });
       setRecentHistory(updatedHistory);
 
       // Xóa trắng form để sẵn sàng nhập hợp đồng kế tiếp
       setShd('');
       setCause('');
+      setRescheduleDateIso('');
+      setRescheduleTime('');
       setImage1PreviewUri('');
       setImage1DataUri('');
       setImage2PreviewUri('');
@@ -350,16 +815,37 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
       setShowSmsSuggestion(false);
       setSmsActionFeedback('');
 
-      Alert.alert(
-        'Gửi thành công',
-        `Đã ghi nhận yêu cầu HT Trước - BT Sau (#${submittedId}) cho hợp đồng ${submittedShd}.`
-      );
+      if (res.rescheduleNotPersisted) {
+        Alert.alert(
+          'Cần cập nhật Code.gs trên Apps Script',
+          `Yêu cầu #${submittedId} (${submittedShd}) đã gửi nhưng ${res.msg}`
+        );
+      } else {
+        const appointmentSuffix =
+          submittedDate && submittedTime
+            ? ` (Hẹn lại: ${submittedTime} ngày ${submittedDate})`
+            : '';
+        Alert.alert(
+          'Gửi thành công',
+          `Đã ghi nhận yêu cầu HT Trước - BT Sau (#${submittedId}) cho hợp đồng ${submittedShd}${appointmentSuffix}.`
+        );
+      }
     } catch {
       Alert.alert('Lỗi', 'Không thể gửi yêu cầu lúc này. Vui lòng thử lại.');
     } finally {
       setSubmitting(false);
     }
-  }, [submitting, shd, cause, image1DataUri, image2DataUri, token, profile.email]);
+  }, [
+    submitting,
+    shd,
+    cause,
+    rescheduleDateIso,
+    rescheduleTime,
+    image1DataUri,
+    image2DataUri,
+    token,
+    profile.email,
+  ]);
 
   const renderImagePickerControls = (
     slot: 1 | 2,
@@ -509,7 +995,10 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
                   Đã gửi thành công • Mã #{lastSuccess.id}
                 </Text>
                 <Text style={styles.successBannerDesc}>
-                  SHD: {lastSuccess.shd} • Nguyên nhân: {lastSuccess.cause}
+                  SHD: {lastSuccess.shd} • {lastSuccess.cause}
+                  {lastSuccess.rescheduleDate && lastSuccess.rescheduleTime
+                    ? ` (${lastSuccess.rescheduleTime} ${lastSuccess.rescheduleDate})`
+                    : ''}
                 </Text>
               </View>
               <TouchableOpacity
@@ -521,7 +1010,7 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
             </View>
           )}
 
-          {/* Khối 1: Tác vụ mặc định (khóa) & Thông tin nhân sự đang đăng nhập */}
+          {/* Khối 1: Tác vụ & Thông tin nhân sự đang đăng nhập */}
           <View style={styles.card}>
             <View style={styles.cardHeaderRow}>
               <View style={styles.sectionIconBox}>
@@ -557,7 +1046,7 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
             </View>
           </View>
 
-          {/* Khối 2: Số hợp đồng & Nguyên nhân */}
+          {/* Khối 2: Số hợp đồng, Nguyên nhân & Ngày/Giờ hẹn lại */}
           <View style={styles.card}>
             <View style={styles.fieldHeaderRow}>
               <Text style={styles.fieldLabel}>
@@ -629,6 +1118,74 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
                 );
               })}
             </View>
+
+            {/* DatePicker Ngày & Giờ hẹn lại (chỉ hiện khi chọn KHG hẹn lại) */}
+            {isRescheduled && (
+              <View style={styles.rescheduleBox}>
+                <View style={styles.rescheduleHeader}>
+                  <Calendar size={15} color="#0F3D8C" />
+                  <Text style={styles.rescheduleTitle}>
+                    Thời gian khách hàng hẹn lại <Text style={styles.reqStar}>*</Text>
+                  </Text>
+                </View>
+
+                <View style={styles.rescheduleRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.dateTimeFieldBtn,
+                      Boolean(rescheduleDateIso) && styles.dateTimeFieldBtnFilled,
+                    ]}
+                    onPress={() => setShowDateModal(true)}
+                    disabled={submitting}
+                    activeOpacity={0.82}
+                  >
+                    <Text style={styles.dateTimeFieldLabel}>Ngày hẹn lại</Text>
+                    <View style={styles.dateTimeValueRow}>
+                      <Calendar
+                        size={16}
+                        color={rescheduleDateIso ? '#0066FF' : '#94A3B8'}
+                      />
+                      <Text
+                        style={[
+                          styles.dateTimeFieldValue,
+                          !rescheduleDateIso && styles.dateTimePlaceholder,
+                        ]}
+                      >
+                        {rescheduleDateIso
+                          ? formatHtBtIsoToVn(rescheduleDateIso)
+                          : 'Chọn ngày'}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.dateTimeFieldBtn,
+                      Boolean(rescheduleTime) && styles.dateTimeFieldBtnFilled,
+                    ]}
+                    onPress={() => setShowTimeModal(true)}
+                    disabled={submitting}
+                    activeOpacity={0.82}
+                  >
+                    <Text style={styles.dateTimeFieldLabel}>Giờ hẹn lại</Text>
+                    <View style={styles.dateTimeValueRow}>
+                      <Clock
+                        size={16}
+                        color={rescheduleTime ? '#0066FF' : '#94A3B8'}
+                      />
+                      <Text
+                        style={[
+                          styles.dateTimeFieldValue,
+                          !rescheduleTime && styles.dateTimePlaceholder,
+                        ]}
+                      >
+                        {rescheduleTime || 'Chọn giờ'}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
           </View>
 
           {/* Khối 3: Hinh_anh_1 — Ảnh cuộc gọi KH (bắt buộc) */}
@@ -819,6 +1376,9 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
                     <Text style={styles.historyShd}>{item.shd}</Text>
                     <Text style={styles.historyCause} numberOfLines={1}>
                       {item.cause}
+                      {item.rescheduleDate && item.rescheduleTime
+                        ? ` • Hẹn: ${item.rescheduleTime} ${item.rescheduleDate}`
+                        : ''}
                     </Text>
                   </View>
                   <Text style={styles.historyTime}>
@@ -830,6 +1390,22 @@ export const HtTruocBtSauView: React.FC<HtTruocBtSauViewProps> = ({
           )}
         </View>
       </ScrollView>
+
+      <RescheduleDateModal
+        visible={showDateModal}
+        valueIso={rescheduleDateIso}
+        onSelect={setRescheduleDateIso}
+        onClear={() => setRescheduleDateIso('')}
+        onClose={() => setShowDateModal(false)}
+      />
+
+      <RescheduleTimeModal
+        visible={showTimeModal}
+        valueTime={rescheduleTime}
+        onSelect={setRescheduleTime}
+        onClear={() => setRescheduleTime('')}
+        onClose={() => setShowTimeModal(false)}
+      />
     </View>
   );
 };
@@ -964,11 +1540,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#0F172A',
   },
-  cardSub: {
-    fontSize: 12,
-    color: '#64748B',
-    marginTop: 1,
-  },
   requiredBadge: {
     backgroundColor: '#FEF2F2',
     borderWidth: 1,
@@ -989,32 +1560,12 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 12,
     marginBottom: 12,
-  },
-  lockedTaskTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 5,
-    gap: 8,
+    gap: 4,
   },
   fieldLabelMuted: {
     fontSize: 12,
     fontWeight: '600',
     color: '#64748B',
-  },
-  lockedBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#E2E8F0',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-  },
-  lockedBadgeText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#475569',
   },
   lockedTaskValue: {
     fontSize: 15,
@@ -1131,10 +1682,287 @@ const styles = StyleSheet.create({
   causeOptionTextActive: {
     color: '#0F3D8C',
   },
-  causeOptionSub: {
+  rescheduleBox: {
+    marginTop: 14,
+    backgroundColor: '#F0F7FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 12,
+    padding: 12,
+    gap: 10,
+  },
+  rescheduleHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  rescheduleTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#0F3D8C',
+  },
+  rescheduleRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  dateTimeFieldBtn: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 4,
+  },
+  dateTimeFieldBtnFilled: {
+    borderColor: '#0066FF',
+    backgroundColor: '#FFFFFF',
+  },
+  dateTimeFieldLabel: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  dateTimeValueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  dateTimeFieldValue: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  dateTimePlaceholder: {
+    fontWeight: '600',
+    color: '#94A3B8',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.48)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 18,
+  },
+  pickerCard: {
+    width: '100%',
+    maxWidth: 380,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 16,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.2,
+    shadowRadius: 24,
+    elevation: 10,
+  },
+  pickerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  pickerHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pickerTitle: {
+    fontSize: 15.5,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  pickerCloseBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickChipRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 12,
+  },
+  quickTimeGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 14,
+  },
+  quickChip: {
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 9,
+  },
+  quickChipActive: {
+    backgroundColor: '#0066FF',
+    borderColor: '#0066FF',
+  },
+  quickChipText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  quickChipTextActive: {
+    color: '#FFFFFF',
+  },
+  calendarNavRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  calendarNavBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  calendarMonthLabel: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  calendarWeekRow: {
+    flexDirection: 'row',
+    marginBottom: 6,
+  },
+  calendarWeekText: {
+    flex: 1,
+    textAlign: 'center',
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#64748B',
+  },
+  calendarGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  calendarCellWrap: {
+    width: '14.2857%',
+    paddingVertical: 3,
+    alignItems: 'center',
+  },
+  calendarDayBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  calendarDayToday: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+  },
+  calendarDaySelected: {
+    backgroundColor: '#0066FF',
+  },
+  calendarDayText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#1E293B',
+  },
+  calendarDayTodayText: {
+    color: '#0066FF',
+    fontWeight: '800',
+  },
+  calendarDaySelectedText: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+  },
+  timeSectionLabel: {
     fontSize: 12,
-    color: '#4F46E5',
-    marginTop: 2,
+    fontWeight: '700',
+    color: '#64748B',
+    marginBottom: 8,
+  },
+  timeColumnsWrap: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 14,
+  },
+  timeColumn: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  timeColumnTitle: {
+    textAlign: 'center',
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#475569',
+    backgroundColor: '#F1F5F9',
+    paddingVertical: 7,
+  },
+  timeList: {
+    maxHeight: 190,
+  },
+  timeCell: {
+    paddingVertical: 9,
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  timeCellActive: {
+    backgroundColor: '#0066FF',
+  },
+  timeCellText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#1E293B',
+  },
+  timeCellTextActive: {
+    color: '#FFFFFF',
+  },
+  pickerFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    gap: 10,
+  },
+  pickerGhostBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  pickerGhostBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#64748B',
+  },
+  pickerPrimaryBtn: {
+    flex: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#0066FF',
+    alignItems: 'center',
+  },
+  pickerPrimaryBtnText: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#FFFFFF',
   },
   smsSuggestionBox: {
     backgroundColor: '#EEF2FF',

@@ -389,7 +389,7 @@ function handleJsonApi_(req) {
     // API Kho Firmware Modem (đọc Sheet + giải mã link rút gọn bit.ly sang link tải thẳng)
     case 'firmwareModemList':      res = apiFirmwareModemList(req.token, req.forceRefresh, req.email); break;
     // API Hoàn Tất Trước - Bảo Trì Sau (HT Trước - BT Sau)
-    case 'htTruocBtSauSubmit':     res = apiHtTruocBtSauSubmit(req.token, req.shd, req.cause, req.image1, req.image2, req.email); break;
+    case 'htTruocBtSauSubmit':     res = apiHtTruocBtSauSubmit(req.token, req.shd, req.cause, req.image1, req.image2, req.email, req.rescheduleDate || req.ngayHenLai, req.rescheduleTime || req.gioHenLai); break;
     default:                 res = { ok: false, msg: 'Action không hợp lệ: ' + action };
   }
   return jsonOut_(res);
@@ -6051,7 +6051,47 @@ function htBtComputeNextId_(sh, headerRow, idColIdx, shdColIdx) {
   return { newId: candidate, newRow: lastDataRow + 1 };
 }
 
-function apiHtTruocBtSauSubmit(token, shd, cause, image1, image2, emailHint) {
+function htBtNormalizeRescheduleDate_(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  let y = 0;
+  let m = 0;
+  let d = 0;
+  const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  const vnMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (isoMatch) {
+    y = parseInt(isoMatch[1], 10);
+    m = parseInt(isoMatch[2], 10);
+    d = parseInt(isoMatch[3], 10);
+  } else if (vnMatch) {
+    d = parseInt(vnMatch[1], 10);
+    m = parseInt(vnMatch[2], 10);
+    y = parseInt(vnMatch[3], 10);
+  } else {
+    return '';
+  }
+  if (y < 2000 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return '';
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== m || dt.getUTCDate() !== d) {
+    return '';
+  }
+  const dd = d < 10 ? '0' + d : '' + d;
+  const mm = m < 10 ? '0' + m : '' + m;
+  return dd + '/' + mm + '/' + y;
+}
+
+function htBtNormalizeRescheduleTime_(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const m = s.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return '';
+  const hh = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  if (isNaN(hh) || isNaN(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
+  return (hh < 10 ? '0' + hh : '' + hh) + ':' + (mm < 10 ? '0' + mm : '' + mm);
+}
+
+function apiHtTruocBtSauSubmit(token, shd, cause, image1, image2, emailHint, rescheduleDate, rescheduleTime) {
   const lock = LockService.getScriptLock();
   let locked = false;
   try {
@@ -6074,6 +6114,20 @@ function apiHtTruocBtSauSubmit(token, shd, cause, image1, image2, emailHint) {
     const cleanCause = htBtNormalizeCause_(cause);
     if (!cleanCause) {
       return { ok: false, msg: 'Nguyên nhân không hợp lệ. Vui lòng chọn "KHG hẹn lại" hoặc "KH liên hệ không được".' };
+    }
+
+    const isRescheduled = cleanCause === 'KHG hẹn lại';
+    let cleanRescheduleDate = '';
+    let cleanRescheduleTime = '';
+    if (isRescheduled) {
+      cleanRescheduleDate = htBtNormalizeRescheduleDate_(rescheduleDate);
+      if (!cleanRescheduleDate) {
+        return { ok: false, msg: 'Vui lòng chọn Ngày hẹn lại hợp lệ (dd/MM/yyyy).' };
+      }
+      cleanRescheduleTime = htBtNormalizeRescheduleTime_(rescheduleTime);
+      if (!cleanRescheduleTime) {
+        return { ok: false, msg: 'Vui lòng chọn Giờ hẹn lại hợp lệ (HH:mm).' };
+      }
     }
 
     const img1Data = String(image1 || '').trim();
@@ -6108,10 +6162,16 @@ function apiHtTruocBtSauSubmit(token, shd, cause, image1, image2, emailHint) {
         { key: 'img2', label: 'Hinh_anh_2', aliases: ['Hinh_anh_2', 'Hình Ảnh 2', 'Hinh anh 2'] }
       ],
       [
+        { key: 'rescheduleDate', label: 'Ngay_Hen_lai', aliases: ['Ngay_Hen_lai', 'Ngày Hẹn Lại', 'Ngay Hen Lai'] },
+        { key: 'rescheduleTime', label: 'Gio_Hen_lai', aliases: ['Gio_Hen_lai', 'Giờ Hẹn Lại', 'Gio Hen Lai'] },
         { key: 'updatedAt', label: 'Ngày Cập Nhật', aliases: ['Ngày Cập Nhật', 'Ngay Cap Nhat'] },
         { key: 'result', label: 'Kết Quả', aliases: ['Kết Quả', 'Ket Qua'] }
       ]
     );
+
+    if (isRescheduled && (typeof c.rescheduleDate !== 'number' || typeof c.rescheduleTime !== 'number')) {
+      return { ok: false, msg: 'Sheet HT Trước - BT Sau thiếu cột "Ngay_Hen_lai" hoặc "Gio_Hen_lai".' };
+    }
 
     let img1Url = '';
     let img2Url = '';
@@ -6147,6 +6207,12 @@ function apiHtTruocBtSauSubmit(token, shd, cause, image1, image2, emailHint) {
       { col: c.img2, val: img2Url, text: true, date: false }
     ];
 
+    if (typeof c.rescheduleDate === 'number') {
+      rowData.push({ col: c.rescheduleDate, val: cleanRescheduleDate, text: true, date: false });
+    }
+    if (typeof c.rescheduleTime === 'number') {
+      rowData.push({ col: c.rescheduleTime, val: cleanRescheduleTime, text: true, date: false });
+    }
     if (typeof c.updatedAt === 'number') {
       rowData.push({ col: c.updatedAt, val: new Date(), text: false, date: true });
     }
@@ -6172,7 +6238,9 @@ function apiHtTruocBtSauSubmit(token, shd, cause, image1, image2, emailHint) {
       shd: cleanShd,
       cause: cleanCause,
       image1Url: img1Url,
-      image2Url: img2Url
+      image2Url: img2Url,
+      rescheduleDate: cleanRescheduleDate,
+      rescheduleTime: cleanRescheduleTime
     };
   } catch (e) {
     console.error(e);

@@ -106,7 +106,7 @@ function makeSheetMock(name, headers, gid, initialRows = []) {
 }
 
 function makeGasHarness(sessions) {
-  // Exact row 1 headers verified from live Google Sheet (bao gồm NFD "Tác Vụ")
+  // Exact row 1 headers verified from live Google Sheet (bao gồm NFD "Tác Vụ" & Ngay_Hen_lai / Gio_Hen_lai)
   const htBtHeaders = [
     'ID',
     'Ta\u0301c Vu\u0323',
@@ -117,6 +117,8 @@ function makeGasHarness(sessions) {
     'Nguyên Nhân',
     'Hinh_anh_1',
     'Hinh_anh_2',
+    'Ngay_Hen_lai',
+    'Gio_Hen_lai',
   ];
   const htBtSheet = makeSheetMock('HT Trước - BT Sau', htBtHeaders, 1991119284);
 
@@ -260,11 +262,13 @@ async function main() {
     assert.equal(svc.isUnreachableCause(''), false);
   });
 
-  step('5. validateHtTruocBtSauForm chặn đầy đủ lỗi thiếu SHD, Nguyên nhân, Hinh_anh_1, Hinh_anh_2', () => {
+  step('5. validateHtTruocBtSauForm chặn đầy đủ lỗi thiếu SHD, Nguyên nhân, Ngày/Giờ hẹn lại, Hinh_anh_1, Hinh_anh_2', () => {
     assert.equal(
       svc.validateHtTruocBtSauForm({
         shd: '',
         cause: 'KHG hẹn lại',
+        rescheduleDateIso: '2026-12-26',
+        rescheduleTime: '09:30',
         image1DataUri: TINY_JPG_DATA_URI,
         image2DataUri: TINY_PNG_DATA_URI,
       }).ok,
@@ -279,10 +283,56 @@ async function main() {
       }).ok,
       false
     );
+    // KHG hẹn lại thiếu Ngày hoặc Giờ phải chặn
     assert.equal(
       svc.validateHtTruocBtSauForm({
         shd: 'sg123456',
         cause: 'KHG hẹn lại',
+        rescheduleDateIso: '',
+        rescheduleTime: '09:30',
+        image1DataUri: TINY_JPG_DATA_URI,
+        image2DataUri: TINY_PNG_DATA_URI,
+      }).ok,
+      false
+    );
+    assert.equal(
+      svc.validateHtTruocBtSauForm({
+        shd: 'sg123456',
+        cause: 'KHG hẹn lại',
+        rescheduleDateIso: '2026-12-26',
+        rescheduleTime: '',
+        image1DataUri: TINY_JPG_DATA_URI,
+        image2DataUri: TINY_PNG_DATA_URI,
+      }).ok,
+      false
+    );
+    assert.equal(
+      svc.validateHtTruocBtSauForm({
+        shd: 'sg123456',
+        cause: 'KHG hẹn lại',
+        rescheduleDateIso: '2026-02-30', // ngày không tồn tại
+        rescheduleTime: '09:30',
+        image1DataUri: TINY_JPG_DATA_URI,
+        image2DataUri: TINY_PNG_DATA_URI,
+      }).ok,
+      false
+    );
+    const okRescheduled = svc.validateHtTruocBtSauForm({
+      shd: 'sg123456',
+      cause: 'KHG hẹn lại',
+      rescheduleDateIso: '2026-12-26',
+      rescheduleTime: '9:05',
+      image1DataUri: TINY_JPG_DATA_URI,
+      image2DataUri: TINY_PNG_DATA_URI,
+    });
+    assert.equal(okRescheduled.ok, true);
+    assert.equal(okRescheduled.rescheduleDateVn, '26/12/2026');
+    assert.equal(okRescheduled.normalizedRescheduleTime, '09:05');
+
+    assert.equal(
+      svc.validateHtTruocBtSauForm({
+        shd: 'sg123456',
+        cause: 'KH liên hệ không được',
         image1DataUri: '',
         image2DataUri: TINY_PNG_DATA_URI,
       }).ok,
@@ -306,6 +356,8 @@ async function main() {
     assert.equal(ok.ok, true);
     assert.equal(ok.normalizedShd, 'SGFDL12345');
     assert.equal(ok.normalizedCause, 'KH liên hệ không được');
+    assert.equal(ok.rescheduleDateVn, '');
+    assert.equal(ok.normalizedRescheduleTime, '');
   });
 
   step('6. Phân quyền cardPermissions cho HT_TRUOC_BT_SAU theo đúng nhóm Kỹ thuật & Quản lý', () => {
@@ -402,7 +454,7 @@ async function main() {
     assert.equal(rEmpty.forbidden, true);
   });
 
-  step('8. Backend Code.gs: ghi đủ 9 cột (khớp header NFD), ép Tác Vụ cố định, upload 2 ảnh Drive & sinh ID duy nhất', () => {
+  step('8. Backend Code.gs: ghi đủ 11 cột (gồm Ngay_Hen_lai & Gio_Hen_lai), ép Tác Vụ cố định, upload 2 ảnh Drive & sinh ID duy nhất', () => {
     const r1 = JSON.parse(
       sandbox.handleJsonApi_({
         action: 'htTruocBtSauSubmit',
@@ -418,13 +470,15 @@ async function main() {
     assert.equal(r1.task, 'Hoàn tất trước Bảo Trì sau');
     assert.equal(r1.shd, 'SGFDL260721');
     assert.equal(r1.cause, 'KH liên hệ không được');
+    assert.equal(r1.rescheduleDate, '');
+    assert.equal(r1.rescheduleTime, '');
     assert.match(r1.image1Url, /^https:\/\/lh3\.googleusercontent\.com\/d\/DRV_HTBT_/);
     assert.match(r1.image2Url, /^https:\/\/lh3\.googleusercontent\.com\/d\/DRV_HTBT_/);
     assert.equal(driveFiles.length, 2);
     assert.ok(driveFiles[0].name.includes('CuocGoiKH'));
     assert.ok(driveFiles[1].name.includes('TinNhanKH'));
 
-    // Kiểm tra dòng đã ghi vào Sheet
+    // Kiểm tra dòng đã ghi vào Sheet (KH liên hệ không được -> Ngay_Hen_lai & Gio_Hen_lai để trống)
     assert.equal(htBtSheet.data.length, 2);
     assert.deepEqual(htBtSheet.data[1], [
       1,
@@ -436,10 +490,12 @@ async function main() {
       'KH liên hệ không được',
       r1.image1Url,
       r1.image2Url,
+      '',
+      '',
     ]);
 
-    // Lần gửi thứ 2: ID tăng lên 2
-    const r2 = JSON.parse(
+    // KHG hẹn lại mà thiếu ngày/giờ phải bị backend từ chối
+    const rMissingDate = JSON.parse(
       sandbox.handleJsonApi_({
         action: 'htTruocBtSauSubmit',
         email: 'tech@fpt.net',
@@ -449,9 +505,28 @@ async function main() {
         image2: TINY_PNG_DATA_URI,
       }).text
     );
+    assert.equal(rMissingDate.ok, false);
+
+    // Lần gửi thứ 2 (KHG hẹn lại đủ ngày & giờ): ID tăng lên 2 và lưu Ngay_Hen_lai / Gio_Hen_lai
+    const r2 = JSON.parse(
+      sandbox.handleJsonApi_({
+        action: 'htTruocBtSauSubmit',
+        email: 'tech@fpt.net',
+        shd: 'sgh998877',
+        cause: 'KHG hẹn lại',
+        rescheduleDate: '2026-12-27',
+        rescheduleTime: '14:30',
+        image1: TINY_JPG_DATA_URI,
+        image2: TINY_PNG_DATA_URI,
+      }).text
+    );
     assert.equal(r2.ok, true);
     assert.equal(r2.id, '2');
     assert.equal(r2.shd, 'SGH998877');
+    assert.equal(r2.rescheduleDate, '27/12/2026');
+    assert.equal(r2.rescheduleTime, '14:30');
+    assert.equal(htBtSheet.data[2][9], '27/12/2026');
+    assert.equal(htBtSheet.data[2][10], '14:30');
 
     // Giả lập dòng #2 bị xóa khỏi Sheet -> lần gửi thứ 3 vẫn sinh ID = 3 (KHÔNG trùng lặp ID cũ)
     htBtSheet.data.pop();
@@ -461,6 +536,8 @@ async function main() {
         email: 'tech@fpt.net',
         shd: 'sgh112233',
         cause: 'KH hẹn lại', // chuẩn hóa thành KHG hẹn lại
+        ngayHenLai: '28/12/2026',
+        gioHenLai: '9:00',
         image1: TINY_JPG_DATA_URI,
         image2: TINY_PNG_DATA_URI,
       }).text
@@ -468,6 +545,10 @@ async function main() {
     assert.equal(r3.ok, true);
     assert.equal(r3.id, '3');
     assert.equal(r3.cause, 'KHG hẹn lại');
+    assert.equal(r3.rescheduleDate, '28/12/2026');
+    assert.equal(r3.rescheduleTime, '09:00');
+    assert.equal(htBtSheet.data[2][9], '28/12/2026');
+    assert.equal(htBtSheet.data[2][10], '09:00');
 
     // Kiểm tra hàm cấp quyền Drive chạy sạch
     const authRes = sandbox.authorizeHtTruocBtSauDrive();
@@ -475,12 +556,16 @@ async function main() {
     assert.equal(authRes.folderId, 'FOLDER_HTBT_01');
   });
 
-  step('9. Kiểm tra tích hợp UI HomeScreen.tsx & HtTruocBtSauView.tsx', () => {
+  step('9. Kiểm tra tích hợp UI HomeScreen.tsx & HtTruocBtSauView.tsx (gồm Date/Time Picker hẹn lại)', () => {
     const homeSrc = fs.readFileSync(path.join(ROOT, 'src/components/HomeScreen.tsx'), 'utf8');
     const viewSrc = fs.readFileSync(path.join(ROOT, 'src/components/HtTruocBtSauView.tsx'), 'utf8');
     assert.ok(homeSrc.includes("openTaskTab('HT_TRUOC_BT_SAU')"));
     assert.ok(homeSrc.includes('HT Trước - BT Sau'));
     assert.ok(homeSrc.includes('<HtTruocBtSauView'));
+    assert.ok(viewSrc.includes('Ngày hẹn lại'));
+    assert.ok(viewSrc.includes('Giờ hẹn lại'));
+    assert.ok(viewSrc.includes('Chọn ngày hẹn lại'));
+    assert.ok(viewSrc.includes('Chọn giờ hẹn lại'));
     assert.ok(viewSrc.includes('Ảnh cuộc gọi KH'));
     assert.ok(viewSrc.includes('Ảnh tin nhắn cho KH'));
     assert.ok(viewSrc.includes('Tải gợi ý tin nhắn'));

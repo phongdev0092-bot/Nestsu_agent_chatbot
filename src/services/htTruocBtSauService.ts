@@ -2,12 +2,13 @@
  * htTruocBtSauService.ts — Nghiệp vụ gửi yêu cầu "HT Trước - BT Sau" (Hoàn tất trước Bảo Trì sau)
  *
  * Sheet đích: 1dXsWnon9myjDlcWM6BRLqDt_pxWBmTYFgb17k7R24vc (GID 1991119284)
- * Cột: ID | Tác Vụ | Email | MSNV | Account Inside | SHD | Nguyên Nhân | Hinh_anh_1 | Hinh_anh_2
+ * Cột: ID | Tác Vụ | Email | MSNV | Account Inside | SHD | Nguyên Nhân | Hinh_anh_1 | Hinh_anh_2 | Ngay_Hen_lai | Gio_Hen_lai
  *
  * Lưu ý:
  * - ID được sinh tự động duy nhất phía Google Apps Script (ẩn khỏi UI, không trùng lặp).
  * - Tác Vụ luôn cố định "Hoàn tất trước Bảo Trì sau" (không thể sửa).
  * - Email / MSNV / Account Inside luôn lấy theo tài khoản đang đăng nhập.
+ * - Khi Nguyên Nhân là "KHG hẹn lại": bắt buộc chọn Ngày & Giờ hẹn lại -> lưu Ngay_Hen_lai (dd/MM/yyyy) & Gio_Hen_lai (HH:mm).
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -32,6 +33,8 @@ export interface HtTruocBtSauFormInput {
   cause: string;
   image1DataUri: string;
   image2DataUri: string;
+  rescheduleDateIso?: string;
+  rescheduleTime?: string;
 }
 
 export interface HtTruocBtSauValidationResult {
@@ -39,6 +42,8 @@ export interface HtTruocBtSauValidationResult {
   error?: string;
   normalizedShd: string;
   normalizedCause?: HtTruocBtSauCause;
+  rescheduleDateVn?: string;
+  normalizedRescheduleTime?: string;
 }
 
 export interface HtTruocBtSauSubmitParams {
@@ -48,6 +53,8 @@ export interface HtTruocBtSauSubmitParams {
   cause: HtTruocBtSauCause;
   image1DataUri: string;
   image2DataUri: string;
+  rescheduleDateIso?: string;
+  rescheduleTime?: string;
 }
 
 export interface HtTruocBtSauSubmitResult {
@@ -58,6 +65,9 @@ export interface HtTruocBtSauSubmitResult {
   cause?: string;
   image1Url?: string;
   image2Url?: string;
+  rescheduleDate?: string;
+  rescheduleTime?: string;
+  rescheduleNotPersisted?: boolean;
   msg?: string;
   expired?: boolean;
   forbidden?: boolean;
@@ -70,10 +80,96 @@ export interface HtTruocBtSauHistoryEntry {
   cause: string;
   task: string;
   submittedAt: string;
+  rescheduleDate?: string;
+  rescheduleTime?: string;
 }
 
 const RECENT_HISTORY_PREFIX = '@nextsu_ht_truoc_bt_sau_recent_v1_';
 const MAX_RECENT_HISTORY = 10;
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+/**
+ * Lấy ngày/tháng/năm hiện tại theo múi giờ Việt Nam (UTC+7)
+ */
+export function getHtBtVnDateParts(nowMs: number = Date.now()): {
+  year: number;
+  month: number;
+  day: number;
+} {
+  const vn = new Date(nowMs + 7 * 60 * 60 * 1000);
+  return {
+    year: vn.getUTCFullYear(),
+    month: vn.getUTCMonth() + 1,
+    day: vn.getUTCDate(),
+  };
+}
+
+export function buildHtBtIsoDate(year: number, month: number, day: number): string {
+  return `${year}-${pad2(month)}-${pad2(day)}`;
+}
+
+export function getHtBtTodayIso(nowMs: number = Date.now()): string {
+  const { year, month, day } = getHtBtVnDateParts(nowMs);
+  return buildHtBtIsoDate(year, month, day);
+}
+
+export function addDaysToHtBtIso(iso: string, deltaDays: number): string {
+  if (!isValidHtBtIsoDate(iso)) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  const next = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return buildHtBtIsoDate(
+    next.getUTCFullYear(),
+    next.getUTCMonth() + 1,
+    next.getUTCDate()
+  );
+}
+
+export function isValidHtBtIsoDate(raw?: string | null): boolean {
+  const s = String(raw || '').trim();
+  const match = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return false;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  if (y < 2000 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() + 1 === m &&
+    dt.getUTCDate() === d
+  );
+}
+
+export function formatHtBtIsoToVn(raw?: string | null): string {
+  if (!isValidHtBtIsoDate(raw)) return '';
+  const [y, m, d] = String(raw).trim().split('-');
+  return `${d}/${m}/${y}`;
+}
+
+/**
+ * Chuẩn hóa giờ hẹn lại về dạng HH:mm (24h, 00:00 -> 23:59)
+ */
+export function normalizeHtBtRescheduleTime(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  const match = s.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return '';
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (
+    !Number.isInteger(hh) ||
+    !Number.isInteger(mm) ||
+    hh < 0 ||
+    hh > 23 ||
+    mm < 0 ||
+    mm > 59
+  ) {
+    return '';
+  }
+  return `${pad2(hh)}:${pad2(mm)}`;
+}
 
 /**
  * Chuẩn hóa SHD: loại khoảng trắng thừa và tự động ghi hoa toàn bộ
@@ -83,6 +179,14 @@ export function normalizeHtBtShd(raw: string): string {
     .replace(/\s+/g, '')
     .trim()
     .toUpperCase();
+}
+
+/**
+ * Kiểm tra nguyên nhân có phải "KHG hẹn lại" hay không
+ * (điều kiện hiển thị DatePicker Ngày & Giờ hẹn lại)
+ */
+export function isRescheduleCause(cause?: string | null): boolean {
+  return String(cause || '').trim() === HT_BT_CAUSE_RESCHEDULED;
 }
 
 /**
@@ -146,12 +250,37 @@ export function validateHtTruocBtSauForm(
     };
   }
 
+  let rescheduleDateVn = '';
+  let normalizedRescheduleTime = '';
+  if (matchedCause === HT_BT_CAUSE_RESCHEDULED) {
+    if (!isValidHtBtIsoDate(input.rescheduleDateIso)) {
+      return {
+        ok: false,
+        normalizedShd,
+        normalizedCause: matchedCause,
+        error: 'Vui lòng chọn Ngày hẹn lại cho khách hàng.',
+      };
+    }
+    normalizedRescheduleTime = normalizeHtBtRescheduleTime(input.rescheduleTime);
+    if (!normalizedRescheduleTime) {
+      return {
+        ok: false,
+        normalizedShd,
+        normalizedCause: matchedCause,
+        error: 'Vui lòng chọn Giờ hẹn lại cho khách hàng.',
+      };
+    }
+    rescheduleDateVn = formatHtBtIsoToVn(input.rescheduleDateIso);
+  }
+
   const img1 = String(input.image1DataUri || '').trim();
   if (!img1 || !HT_BT_IMAGE_URI_REGEX.test(img1)) {
     return {
       ok: false,
       normalizedShd,
       normalizedCause: matchedCause,
+      rescheduleDateVn,
+      normalizedRescheduleTime,
       error: 'Vui lòng chụp hoặc tải lên Ảnh cuộc gọi KH (bắt buộc).',
     };
   }
@@ -162,6 +291,8 @@ export function validateHtTruocBtSauForm(
       ok: false,
       normalizedShd,
       normalizedCause: matchedCause,
+      rescheduleDateVn,
+      normalizedRescheduleTime,
       error: 'Vui lòng chụp hoặc tải lên Ảnh tin nhắn cho KH (bắt buộc).',
     };
   }
@@ -170,6 +301,8 @@ export function validateHtTruocBtSauForm(
     ok: true,
     normalizedShd,
     normalizedCause: matchedCause,
+    rescheduleDateVn,
+    normalizedRescheduleTime,
   };
 }
 
@@ -184,6 +317,8 @@ export async function submitHtTruocBtSau(
     cause: params.cause,
     image1DataUri: params.image1DataUri,
     image2DataUri: params.image2DataUri,
+    rescheduleDateIso: params.rescheduleDateIso,
+    rescheduleTime: params.rescheduleTime,
   });
 
   if (!validation.ok || !validation.normalizedCause) {
@@ -198,6 +333,10 @@ export async function submitHtTruocBtSau(
     cause: validation.normalizedCause,
     image1: params.image1DataUri,
     image2: params.image2DataUri,
+    rescheduleDate: validation.rescheduleDateVn || '',
+    rescheduleTime: validation.normalizedRescheduleTime || '',
+    ngayHenLai: validation.rescheduleDateVn || '',
+    gioHenLai: validation.normalizedRescheduleTime || '',
   });
 
   if (!res) {
@@ -224,6 +363,12 @@ export async function submitHtTruocBtSau(
     };
   }
 
+  const isRescheduled = validation.normalizedCause === HT_BT_CAUSE_RESCHEDULED;
+  const serverSavedDate = String(res.rescheduleDate || '').trim();
+  const serverSavedTime = String(res.rescheduleTime || '').trim();
+  const rescheduleNotPersisted =
+    isRescheduled && (!serverSavedDate || !serverSavedTime);
+
   return {
     ok: true,
     id: res.id ? String(res.id) : '',
@@ -232,6 +377,12 @@ export async function submitHtTruocBtSau(
     cause: res.cause || validation.normalizedCause,
     image1Url: res.image1Url,
     image2Url: res.image2Url,
+    rescheduleDate: serverSavedDate,
+    rescheduleTime: serverSavedTime,
+    rescheduleNotPersisted,
+    msg: rescheduleNotPersisted
+      ? 'Apps Script đang chạy bản Code.gs cũ nên chưa ghi được cột Ngay_Hen_lai & Gio_Hen_lai lên Sheet. Vui lòng dán backend/Code.gs mới vào Apps Script rồi chọn Deploy -> Manage deployments -> Edit -> New version.'
+      : undefined,
   };
 }
 
