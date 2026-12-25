@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Wrench } from 'lucide-react-native';
+import { ArrowUpDown, RotateCcw, Wrench } from 'lucide-react-native';
 import {
   Ionicons,
   Zap,
@@ -67,6 +67,20 @@ import { PortalWebView } from './PortalWebView';
 import { NetToolsView } from './NetToolsView';
 import { DeploySupportView } from './DeploySupportView';
 import { FirmwareModemView } from './FirmwareModemView';
+import { HtTruocBtSauView } from './HtTruocBtSauView';
+import {
+  HomeTaskCardItem,
+  ReorderableCardGrid,
+} from './ReorderableCardGrid';
+import {
+  applyVisibleOrderToFullOrder,
+  DEFAULT_HOME_CARD_ORDER,
+  HomeCardId,
+  loadHomeCardOrder,
+  mergeCardOrder,
+  resetHomeCardOrder,
+  saveHomeCardOrder,
+} from '../utils/homeCardOrder';
 import { FestiveHeaderOverlay } from './FestiveHeaderOverlay';
 import {
   fetchHeaderTheme,
@@ -110,7 +124,8 @@ type ActiveTab =
   | 'WEBVIEW'
   | 'NET_TOOLS'
   | 'DEPLOY_SUPPORT'
-  | 'FIRMWARE_MODEM';
+  | 'FIRMWARE_MODEM'
+  | 'HT_TRUOC_BT_SAU';
 
 export interface TrackedRequest {
   id: string;
@@ -164,6 +179,45 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     () => getCardVisibility(profile),
     [profile.role, profile.title]
   );
+  const [cardOrder, setCardOrder] = useState<HomeCardId[]>([
+    ...DEFAULT_HOME_CARD_ORDER,
+  ]);
+  const [isEditingCards, setIsEditingCards] = useState<boolean>(false);
+  const [isDraggingCards, setIsDraggingCards] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    loadHomeCardOrder(profile.email).then((saved) => {
+      if (active) setCardOrder(saved);
+    });
+    return () => {
+      active = false;
+    };
+  }, [profile.email]);
+
+  useEffect(() => {
+    if (activeTab !== 'HOME' || mainTab !== 0) {
+      setIsEditingCards(false);
+      setIsDraggingCards(false);
+    }
+  }, [activeTab, mainTab]);
+
+  const handleReorderHomeCards = useCallback(
+    (nextVisibleOrder: HomeCardId[]) => {
+      setCardOrder((prevFull) => {
+        const nextFull = applyVisibleOrderToFullOrder(prevFull, nextVisibleOrder);
+        void saveHomeCardOrder(profile.email, nextFull);
+        return nextFull;
+      });
+    },
+    [profile.email]
+  );
+
+  const handleResetHomeCardOrder = useCallback(() => {
+    const def = [...DEFAULT_HOME_CARD_ORDER];
+    setCardOrder(def);
+    void resetHomeCardOrder(profile.email);
+  }, [profile.email]);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [history, setHistory] = useState<TrackedRequest[]>([]);
   const [isRefreshingStatus, setIsRefreshingStatus] = useState<boolean>(false);
@@ -848,6 +902,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (isEditingCards) {
+        setIsEditingCards(false);
+        return true;
+      }
       if (activeTab !== 'HOME') {
         setActiveTab('HOME');
         return true;
@@ -871,7 +929,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       return true;
     });
     return () => sub.remove();
-  }, [activeTab, mainTab]);
+  }, [activeTab, mainTab, isEditingCards]);
 
   // Chọn tab tác vụ và khởi tạo giá trị mặc định
   const openTaskTab = (tab: ActiveTab) => {
@@ -1529,6 +1587,154 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     }, 1500);
   };
 
+  const orderedHomeCards = useMemo<HomeTaskCardItem[]>(() => {
+    const map: Partial<Record<HomeCardId, HomeTaskCardItem>> = {};
+    const visibleIds: HomeCardId[] = [];
+
+    const register = (item: HomeTaskCardItem) => {
+      map[item.id] = item;
+      visibleIds.push(item.id);
+    };
+
+    if (cardAccess.canSeeTechCards) {
+      register({
+        id: 'BYPASS',
+        title: 'Bypass Công Suất',
+        iconBg: '#E0F2FE',
+        icon: <Zap size={24} color="#0284C7" strokeWidth={2.2} />,
+        onPress: () => openTaskTab('BYPASS'),
+      });
+      register({
+        id: 'TKM_XMTT',
+        title: 'Hoàn Tất TKM/XMTT',
+        desc: 'Triển Khai Mới / Xác Minh Thông Tin',
+        iconBg: '#F3E8FF',
+        icon: <Camera size={24} color="#7C3AED" strokeWidth={2.2} />,
+        onPress: () => openTaskTab('TKM_XMTT'),
+      });
+      register({
+        id: 'MANUAL',
+        title: 'Phân Công Tay',
+        iconBg: '#DCFCE7',
+        icon: <Users size={24} color="#16A34A" strokeWidth={2.2} />,
+        onPress: () => openTaskTab('MANUAL'),
+      });
+      register({
+        id: 'SPAM',
+        title: 'Tối Ưu Kênh Truyền',
+        desc: 'Pool / Bypass IPNAT / Deactive IP',
+        iconBg: '#FFE4E6',
+        icon: <Rocket size={24} color="#E11D48" strokeWidth={2.2} />,
+        onPress: () => openTaskTab('SPAM'),
+      });
+      register({
+        id: 'RESETMAC',
+        title: 'Reset MAC',
+        iconBg: '#E0E7FF',
+        icon: <RefreshCw size={24} color="#4F46E5" strokeWidth={2.2} />,
+        onPress: () => openTaskTab('RESETMAC'),
+      });
+      register({
+        id: 'RECALL_PORT',
+        title: 'Thu/Cấp Port',
+        iconBg: '#FEF3C7',
+        icon: <Network size={24} color="#D97706" strokeWidth={2.2} />,
+        onPress: () => openTaskTab('RECALL_PORT'),
+      });
+    }
+
+    if (cardAccess.canSeeBillCollection) {
+      register({
+        id: 'BILL_COLLECTION',
+        title: 'Phối Hợp Thu Bill',
+        desc: 'Clear Tín Hiệu / Cấp Lại Tín Hiệu',
+        iconBg: '#D1FAE5',
+        icon: <CreditCard size={24} color="#059669" strokeWidth={2.2} />,
+        onPress: () => openTaskTab('BILL_COLLECTION'),
+      });
+    }
+
+    if (cardAccess.canSeeSos) {
+      register({
+        id: 'SOS',
+        title: 'Phối Hợp SOS',
+        desc: 'Đang phát triển',
+        descColor: '#D97706',
+        descBold: true,
+        iconBg: '#FFEDD5',
+        icon: <AlertCircle size={24} color="#EA580C" strokeWidth={2.2} />,
+        badge: (
+          <View style={styles.devBadge}>
+            <Text style={styles.devBadgeText}>Đang phát triển</Text>
+          </View>
+        ),
+        onPress: () => {
+          Alert.alert(
+            'Tính năng đang phát triển',
+            'Chức năng Phối Hợp SOS đang được hoàn thiện và sẽ sớm ra mắt trong bản cập nhật tới!'
+          );
+        },
+      });
+    }
+
+    if (cardAccess.canSeeOsp) {
+      register({
+        id: 'OSP',
+        title: 'OSP',
+        desc: 'Dành riêng Admin',
+        iconBg: '#FEE2E2',
+        icon: <Cpu size={24} color="#DC2626" strokeWidth={2.2} />,
+        badge: (
+          <View style={styles.adminCardBadge}>
+            <ShieldCheck size={11} color="#FFFFFF" strokeWidth={2.5} />
+            <Text style={styles.adminCardBadgeText}>Admin</Text>
+          </View>
+        ),
+        onPress: () => openTaskTab('OSP'),
+      });
+    }
+
+    if (cardAccess.canSeeTechCards) {
+      register({
+        id: 'NET_TOOLS',
+        title: 'Kiểm Tra Mạng',
+        desc: 'Ping / Trace / DNS',
+        iconBg: '#EFF6FF',
+        icon: <Activity size={24} color="#0072FF" strokeWidth={2.2} />,
+        onPress: () => openTaskTab('NET_TOOLS'),
+      });
+      register({
+        id: 'DEPLOY_SUPPORT',
+        title: 'Hỗ trợ triển khai',
+        desc: 'Nhập hỗ trợ & tính tạm tính',
+        iconBg: '#ECFDF5',
+        icon: <Wrench size={24} color="#059669" strokeWidth={2.2} />,
+        onPress: () => openTaskTab('DEPLOY_SUPPORT'),
+      });
+      register({
+        id: 'FIRMWARE_MODEM',
+        title: 'Firmware Modem',
+        desc: 'Tra cứu & tải FW thiết bị',
+        iconBg: '#ECFEFF',
+        icon: <Cpu size={24} color="#0891B2" strokeWidth={2.2} />,
+        onPress: () => openTaskTab('FIRMWARE_MODEM'),
+      });
+      register({
+        id: 'HT_TRUOC_BT_SAU',
+        title: 'HT Trước - BT Sau',
+        desc: 'Hoàn tất trước Bảo Trì sau',
+        iconBg: '#EEF2FF',
+        icon: <ClipboardCheck size={24} color="#4F46E5" strokeWidth={2.2} />,
+        onPress: () => openTaskTab('HT_TRUOC_BT_SAU'),
+      });
+    }
+
+    const mergedIds = mergeCardOrder(cardOrder, visibleIds);
+    return mergedIds
+      .map((id) => map[id])
+      .filter((item): item is HomeTaskCardItem => Boolean(item));
+  }, [cardAccess, cardOrder]);
+
   // Nếu người dùng chọn mở giao diện WebView đồng bộ
   if (activeTab === 'WEBVIEW') {
     return (
@@ -1579,6 +1785,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <FirmwareModemView
           token={token}
           email={profile.email}
+          onBack={() => setActiveTab('HOME')}
+        />
+      </View>
+    );
+  }
+
+  // Nếu người dùng chọn mở HT Trước - BT Sau (Hoàn tất trước Bảo Trì sau)
+  if (activeTab === 'HT_TRUOC_BT_SAU') {
+    return (
+      <View style={styles.flexOne}>
+        <HtTruocBtSauView
+          token={token}
+          profile={profile}
           onBack={() => setActiveTab('HOME')}
         />
       </View>
@@ -1746,6 +1965,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               styles.bodyContent,
               isCompactMobile && styles.bodyContentCompact,
             ]}
+            scrollEnabled={!isDraggingCards}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
@@ -1785,13 +2005,50 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
                       DANH MỤC TÁC VỤ VẬN HÀNH
                     </Text>
-                    {Boolean(profile.title) && (
-                      <View style={styles.titleRolePill}>
-                        <Text style={styles.titleRolePillText} numberOfLines={1}>
-                          {profile.title}
-                        </Text>
-                      </View>
-                    )}
+                    <View style={styles.sectionHeaderRight}>
+                      {Boolean(profile.title) && (
+                        <View style={styles.titleRolePill}>
+                          <Text style={styles.titleRolePillText} numberOfLines={1}>
+                            {profile.title}
+                          </Text>
+                        </View>
+                      )}
+                      {orderedHomeCards.length > 1 && !isEditingCards && (
+                        <TouchableOpacity
+                          style={styles.sortCardsBtn}
+                          onPress={() => setIsEditingCards(true)}
+                          activeOpacity={0.82}
+                        >
+                          <ArrowUpDown size={13} color="#0066FF" strokeWidth={2.3} />
+                          <Text style={styles.sortCardsBtnText}>Sắp xếp</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  </View>
+                )}
+
+                {cardAccess.hasAnyCard && isEditingCards && (
+                  <View style={styles.editOrderBanner}>
+                    <Text style={styles.editOrderBannerText}>
+                      Kéo thả card để sắp xếp tùy ý (hoặc bấm ◀ ▶)
+                    </Text>
+                    <View style={styles.editOrderActions}>
+                      <TouchableOpacity
+                        style={styles.resetOrderBtn}
+                        onPress={handleResetHomeCardOrder}
+                        activeOpacity={0.8}
+                      >
+                        <RotateCcw size={13} color="#475569" strokeWidth={2.3} />
+                        <Text style={styles.resetOrderBtnText}>Mặc định</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.doneOrderBtn}
+                        onPress={() => setIsEditingCards(false)}
+                        activeOpacity={0.85}
+                      >
+                        <Text style={styles.doneOrderBtnText}>Xong</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 )}
 
@@ -1814,249 +2071,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     </Text>
                   </View>
                 ) : (
-                  <View style={[styles.gridContainer, isCompactMobile && { gap: 8 }]}>
-                    {/* Nhóm 6 Card Kỹ thuật đầu */}
-                    {cardAccess.canSeeTechCards && (
-                      <>
-                        {/* 1. Bypass Công Suất */}
-                        <TouchableOpacity
-                          style={[
-                            styles.taskCard,
-                            isCompactMobile && styles.taskCardCompact,
-                            isWideWeb && styles.taskCardWide,
-                          ]}
-                          activeOpacity={0.85}
-                          onPress={() => openTaskTab('BYPASS')}
-                        >
-                          <View style={[styles.taskIconBox, { backgroundColor: '#E0F2FE' }]}>
-                            <Zap size={24} color="#0284C7" strokeWidth={2.2} />
-                          </View>
-                          <Text style={styles.taskCardTitle}>Bypass Công Suất</Text>
-                        </TouchableOpacity>
-
-                        {/* 2. Hoàn Tất TKM/XMTT (thay thế card Bypass NT Mỹ Bảo) */}
-                        <TouchableOpacity
-                          style={[
-                            styles.taskCard,
-                            isCompactMobile && styles.taskCardCompact,
-                            isWideWeb && styles.taskCardWide,
-                          ]}
-                          activeOpacity={0.85}
-                          onPress={() => openTaskTab('TKM_XMTT')}
-                        >
-                          <View style={[styles.taskIconBox, { backgroundColor: '#F3E8FF' }]}>
-                            <Camera size={24} color="#7C3AED" strokeWidth={2.2} />
-                          </View>
-                          <Text style={styles.taskCardTitle}>Hoàn Tất TKM/XMTT</Text>
-                          <Text style={styles.taskCardDesc}>
-                            Triển Khai Mới / Xác Minh Thông Tin
-                          </Text>
-                        </TouchableOpacity>
-
-                        {/* 3. Phân Công Tay */}
-                        <TouchableOpacity
-                          style={[
-                            styles.taskCard,
-                            isCompactMobile && styles.taskCardCompact,
-                            isWideWeb && styles.taskCardWide,
-                          ]}
-                          activeOpacity={0.85}
-                          onPress={() => openTaskTab('MANUAL')}
-                        >
-                          <View style={[styles.taskIconBox, { backgroundColor: '#DCFCE7' }]}>
-                            <Users size={24} color="#16A34A" strokeWidth={2.2} />
-                          </View>
-                          <Text style={styles.taskCardTitle}>Phân Công Tay</Text>
-                        </TouchableOpacity>
-
-                        {/* 4. Tối Ưu Kênh Truyền */}
-                        <TouchableOpacity
-                          style={[
-                            styles.taskCard,
-                            isCompactMobile && styles.taskCardCompact,
-                            isWideWeb && styles.taskCardWide,
-                          ]}
-                          activeOpacity={0.85}
-                          onPress={() => openTaskTab('SPAM')}
-                        >
-                          <View style={[styles.taskIconBox, { backgroundColor: '#FFE4E6' }]}>
-                            <Rocket size={24} color="#E11D48" strokeWidth={2.2} />
-                          </View>
-                          <Text style={styles.taskCardTitle}>Tối Ưu Kênh Truyền</Text>
-                          <Text style={styles.taskCardDesc}>
-                            Pool / Bypass IPNAT / Deactive IP
-                          </Text>
-                        </TouchableOpacity>
-
-                        {/* 5. Reset MAC */}
-                        <TouchableOpacity
-                          style={[
-                            styles.taskCard,
-                            isCompactMobile && styles.taskCardCompact,
-                            isWideWeb && styles.taskCardWide,
-                          ]}
-                          activeOpacity={0.85}
-                          onPress={() => openTaskTab('RESETMAC')}
-                        >
-                          <View style={[styles.taskIconBox, { backgroundColor: '#E0E7FF' }]}>
-                            <RefreshCw size={24} color="#4F46E5" strokeWidth={2.2} />
-                          </View>
-                          <Text style={styles.taskCardTitle}>Reset MAC</Text>
-                        </TouchableOpacity>
-
-                        {/* 6. Thu/Cấp Port */}
-                        <TouchableOpacity
-                          style={[
-                            styles.taskCard,
-                            isCompactMobile && styles.taskCardCompact,
-                            isWideWeb && styles.taskCardWide,
-                          ]}
-                          activeOpacity={0.85}
-                          onPress={() => openTaskTab('RECALL_PORT')}
-                        >
-                          <View style={[styles.taskIconBox, { backgroundColor: '#FEF3C7' }]}>
-                            <Network size={24} color="#D97706" strokeWidth={2.2} />
-                          </View>
-                          <Text style={styles.taskCardTitle}>Thu/Cấp Port</Text>
-                        </TouchableOpacity>
-                      </>
-                    )}
-
-                    {/* Phối Hợp Thu Bill (Clear Tín Hiệu / Cấp Lại Tín Hiệu) */}
-                    {cardAccess.canSeeBillCollection && (
-                      <TouchableOpacity
-                        style={[
-                          styles.taskCard,
-                          isCompactMobile && styles.taskCardCompact,
-                          isWideWeb && styles.taskCardWide,
-                        ]}
-                        activeOpacity={0.85}
-                        onPress={() => openTaskTab('BILL_COLLECTION')}
-                      >
-                        <View style={[styles.taskIconBox, { backgroundColor: '#D1FAE5' }]}>
-                          <CreditCard size={24} color="#059669" strokeWidth={2.2} />
-                        </View>
-                        <Text style={styles.taskCardTitle}>Phối Hợp Thu Bill</Text>
-                        <Text style={styles.taskCardDesc}>
-                          Clear Tín Hiệu / Cấp Lại Tín Hiệu
-                        </Text>
-                      </TouchableOpacity>
-                    )}
-
-                    {/* Phối Hợp SOS (Đang phát triển) */}
-                    {cardAccess.canSeeSos && (
-                      <TouchableOpacity
-                        style={[
-                          styles.taskCard,
-                          isCompactMobile && styles.taskCardCompact,
-                          isWideWeb && styles.taskCardWide,
-                        ]}
-                        activeOpacity={0.85}
-                        onPress={() => {
-                          Alert.alert(
-                            'Tính năng đang phát triển',
-                            'Chức năng Phối Hợp SOS đang được hoàn thiện và sẽ sớm ra mắt trong bản cập nhật tới!'
-                          );
-                        }}
-                      >
-                        <View style={styles.devBadge}>
-                          <Text style={styles.devBadgeText}>Đang phát triển</Text>
-                        </View>
-                        <View style={[styles.taskIconBox, { backgroundColor: '#FFEDD5' }]}>
-                          <AlertCircle size={24} color="#EA580C" strokeWidth={2.2} />
-                        </View>
-                        <Text style={styles.taskCardTitle}>Phối Hợp SOS</Text>
-                        <Text style={[styles.taskCardDesc, { color: '#D97706', fontWeight: '700' }]}>
-                          Đang phát triển
-                        </Text>
-                      </TouchableOpacity>
-                    )}
-
-                    {/* OSP (Chỉ hiển thị với Quyền Admin) */}
-                    {cardAccess.canSeeOsp && (
-                      <TouchableOpacity
-                        style={[
-                          styles.taskCard,
-                          isCompactMobile && styles.taskCardCompact,
-                          isWideWeb && styles.taskCardWide,
-                        ]}
-                        activeOpacity={0.85}
-                        onPress={() => openTaskTab('OSP')}
-                      >
-                        <View style={styles.adminCardBadge}>
-                          <ShieldCheck size={11} color="#FFFFFF" strokeWidth={2.5} />
-                          <Text style={styles.adminCardBadgeText}>Admin</Text>
-                        </View>
-                        <View style={[styles.taskIconBox, { backgroundColor: '#FEE2E2' }]}>
-                          <Cpu size={24} color="#DC2626" strokeWidth={2.2} />
-                        </View>
-                        <Text style={styles.taskCardTitle}>OSP</Text>
-                        <Text style={styles.taskCardDesc}>Dành riêng Admin</Text>
-                      </TouchableOpacity>
-                    )}
-
-                    {/* Nhóm Card Kỹ thuật bổ sung — Card Tra Cứu 360 đã ẩn vì tích hợp vào NestSu */}
-                    {cardAccess.canSeeTechCards && (
-                      <>
-                        {/* Đo Mạng NetTools (Ping, Traceroute, Nslookup) */}
-                        <TouchableOpacity
-                          style={[
-                            styles.taskCard,
-                            isCompactMobile && styles.taskCardCompact,
-                            isWideWeb && styles.taskCardWide,
-                          ]}
-                          activeOpacity={0.85}
-                          onPress={() => openTaskTab('NET_TOOLS')}
-                        >
-                          <View style={[styles.taskIconBox, { backgroundColor: '#EFF6FF' }]}>
-                            <Activity size={24} color="#0072FF" strokeWidth={2.2} />
-                          </View>
-                          <Text style={styles.taskCardTitle}>Kiểm Tra Mạng</Text>
-                          <Text style={styles.taskCardDesc}>
-                            Ping / Trace / DNS
-                          </Text>
-                        </TouchableOpacity>
-
-                        {/* Hỗ trợ triển khai (nhập trực tiếp & lịch sử tạm tính) */}
-                        <TouchableOpacity
-                          style={[
-                            styles.taskCard,
-                            isCompactMobile && styles.taskCardCompact,
-                            isWideWeb && styles.taskCardWide,
-                          ]}
-                          activeOpacity={0.85}
-                          onPress={() => openTaskTab('DEPLOY_SUPPORT')}
-                        >
-                          <View style={[styles.taskIconBox, { backgroundColor: '#ECFDF5' }]}>
-                            <Wrench size={24} color="#059669" strokeWidth={2.2} />
-                          </View>
-                          <Text style={styles.taskCardTitle}>Hỗ trợ triển khai</Text>
-                          <Text style={styles.taskCardDesc}>
-                            Nhập hỗ trợ & tính tạm tính
-                          </Text>
-                        </TouchableOpacity>
-
-                        {/* Firmware Modem */}
-                        <TouchableOpacity
-                          style={[
-                            styles.taskCard,
-                            isCompactMobile && styles.taskCardCompact,
-                            isWideWeb && styles.taskCardWide,
-                          ]}
-                          activeOpacity={0.85}
-                          onPress={() => openTaskTab('FIRMWARE_MODEM')}
-                        >
-                          <View style={[styles.taskIconBox, { backgroundColor: '#ECFEFF' }]}>
-                            <Cpu size={24} color="#0891B2" strokeWidth={2.2} />
-                          </View>
-                          <Text style={styles.taskCardTitle}>Firmware Modem</Text>
-                          <Text style={styles.taskCardDesc}>
-                            Tra cứu & tải FW thiết bị
-                          </Text>
-                        </TouchableOpacity>
-                      </>
-                    )}
-                  </View>
+                  <ReorderableCardGrid
+                    items={orderedHomeCards}
+                    isEditMode={isEditingCards}
+                    isCompactMobile={isCompactMobile}
+                    isWideWeb={isWideWeb}
+                    onEnterEditMode={() => setIsEditingCards(true)}
+                    onReorder={handleReorderHomeCards}
+                    onDraggingChange={setIsDraggingCards}
+                  />
                 )}
 
 
@@ -5371,6 +5394,80 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     flexWrap: 'wrap',
   },
+  sectionHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  sortCardsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#EFF6FF',
+    borderColor: '#BFDBFE',
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  sortCardsBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#0066FF',
+  },
+  editOrderBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    marginBottom: 10,
+  },
+  editOrderBannerText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#1E3A8A',
+    flexShrink: 1,
+  },
+  editOrderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  resetOrderBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  resetOrderBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  doneOrderBtn: {
+    backgroundColor: '#0066FF',
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  doneOrderBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
   titleRolePill: {
     backgroundColor: '#E0F2FE',
     borderColor: '#BAE6FD',
@@ -5378,7 +5475,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    maxWidth: '62%',
+    maxWidth: 190,
   },
   titleRolePillText: {
     fontSize: 11,

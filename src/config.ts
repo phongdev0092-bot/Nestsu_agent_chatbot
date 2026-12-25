@@ -126,6 +126,15 @@ export const CONFIG = {
   FIRMWARE_MODEM_CSV_URL:
     'https://docs.google.com/spreadsheets/d/1LG1dlcpIS72cJYYIHvq9CYzqVu9pUCdwV-7nNaYZ9p8/export?format=csv&gid=0',
 
+  // Cấu hình Tác vụ "HT Trước - BT Sau" (Hoàn tất trước Bảo Trì sau)
+  HT_TRUOC_BT_SAU_SHEET_ID: '1dXsWnon9myjDlcWM6BRLqDt_pxWBmTYFgb17k7R24vc',
+  HT_TRUOC_BT_SAU_GID: 1991119284,
+  HT_TRUOC_BT_SAU_TASK_NAME: 'Hoàn tất trước Bảo Trì sau',
+  HT_TRUOC_BT_SAU_CAUSE_OPTIONS: [
+    'KHG hẹn lại',
+    'KH liên hệ không được',
+  ] as const,
+
   // Cấu hình Chatbot NESTSU — Bảng trung gian Google Sheet (Vercel <-> PC Inside Worker)
   NESTSU_QUEUE_SHEET_ID: '1rpRloJZkKHCkagAp38eOFrVmk_zwBTNCgfUVuM7IfwU',
   NESTSU_QUEUE_GID: 0,

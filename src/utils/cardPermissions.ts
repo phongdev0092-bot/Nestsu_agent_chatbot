@@ -121,6 +121,7 @@ export function canExecuteTaskTab(
     case 'NET_TOOLS':
     case 'DEPLOY_SUPPORT':
     case 'FIRMWARE_MODEM':
+    case 'HT_TRUOC_BT_SAU':
       return v.canSeeTechCards;
     case 'BILL_COLLECTION':
       return v.canSeeBillCollection;

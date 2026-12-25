@@ -388,6 +388,8 @@ function handleJsonApi_(req) {
     case 'billReissueStatus':      res = apiBillReissueStatus(req.token, req.id, req.shd, req.email); break;
     // API Kho Firmware Modem (đọc Sheet + giải mã link rút gọn bit.ly sang link tải thẳng)
     case 'firmwareModemList':      res = apiFirmwareModemList(req.token, req.forceRefresh, req.email); break;
+    // API Hoàn Tất Trước - Bảo Trì Sau (HT Trước - BT Sau)
+    case 'htTruocBtSauSubmit':     res = apiHtTruocBtSauSubmit(req.token, req.shd, req.cause, req.image1, req.image2, req.email); break;
     default:                 res = { ok: false, msg: 'Action không hợp lệ: ' + action };
   }
   return jsonOut_(res);
@@ -5873,5 +5875,309 @@ function apiFirmwareModemList(token, forceRefresh, emailHint) {
     return { ok: true, rows: rows, cached: false };
   } catch (e) {
     return serverError_(e);
+  }
+}
+
+
+/* ===================== HT Trước - BT Sau (Hoàn tất trước Bảo Trì sau) ===================== */
+
+const HT_TRUOC_BT_SAU = {
+  SHEET_ID: '1dXsWnon9myjDlcWM6BRLqDt_pxWBmTYFgb17k7R24vc',
+  GID: 1991119284,
+  HEADER_ROW: 1,
+  TASK: 'Hoàn tất trước Bảo Trì sau',
+  CAUSE_OPTIONS: ['KHG hẹn lại', 'KH liên hệ không được'],
+  MAX_IMG_CHARS: 6000000,
+  DRIVE_FOLDER_NAME: 'NextSu_HTTruoc_BTSau_Images',
+  LAST_ID_PROP_KEY: 'HT_TRUOC_BT_SAU_LAST_ID',
+  DATE_FMT: 'dd/MM/yyyy HH:mm:ss',
+  ALLOWED_TITLES: [
+    'CB Kỹ thuật TKBT',
+    'CB Hỗ trợ kỹ thuật tại nhà KH',
+    'Đội trưởng Triển khai bảo trì',
+    'QL Quản lý đối tác'
+  ]
+};
+
+/**
+ * Chạy hàm này 1 lần trong Google Apps Script Editor để cấp quyền truy cập
+ * Sheet HT Trước - BT Sau (GID 1991119284) & Google Drive lưu Hinh_anh_1 / Hinh_anh_2.
+ */
+function authorizeHtTruocBtSauDrive() {
+  const sh = getHtTruocBtSauSheet_();
+  const folder = getHtTruocBtSauImageFolder_();
+  return {
+    ok: true,
+    sheetName: sh.getName(),
+    folderId: folder.getId(),
+    folderName: folder.getName()
+  };
+}
+
+function canUseHtTruocBtSau_(emp, role) {
+  return hasAllowedJobTitle_(emp, role, HT_TRUOC_BT_SAU.ALLOWED_TITLES);
+}
+
+function getHtTruocBtSauSheet_() {
+  const ss = SpreadsheetApp.openById(HT_TRUOC_BT_SAU.SHEET_ID);
+  const sh = ss.getSheets().filter(function (s) { return s.getSheetId() === HT_TRUOC_BT_SAU.GID; })[0];
+  if (!sh) throw new Error('Không tìm thấy tab HT Trước - BT Sau (gid=' + HT_TRUOC_BT_SAU.GID + ')');
+  return sh;
+}
+
+function getHtTruocBtSauImageFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  const savedId = props.getProperty('HT_TRUOC_BT_SAU_FOLDER_ID');
+  if (savedId) {
+    try {
+      const existing = DriveApp.getFolderById(savedId);
+      if (existing && !existing.isTrashed()) return existing;
+    } catch (e) {}
+  }
+  const it = DriveApp.getFoldersByName(HT_TRUOC_BT_SAU.DRIVE_FOLDER_NAME);
+  const folder = it.hasNext() ? it.next() : DriveApp.createFolder(HT_TRUOC_BT_SAU.DRIVE_FOLDER_NAME);
+  try {
+    folder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (e) {}
+  props.setProperty('HT_TRUOC_BT_SAU_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+function uploadHtTruocBtSauImageToDrive_(dataUri, shd, slotTag) {
+  const m = String(dataUri || '').match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+\/=\r\n]+)$/i);
+  if (!m) throw new Error('Định dạng hình ảnh không hợp lệ (' + slotTag + ').');
+  const rawExt = m[1].toLowerCase();
+  const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+  const mime = rawExt === 'jpg' ? 'image/jpeg' : ('image/' + rawExt);
+  const b64 = m[2].replace(/\s+/g, '');
+  const bytes = Utilities.base64Decode(b64);
+  const safeShd = String(shd || 'SHD').replace(/[^A-Z0-9_-]/gi, '_');
+  const ts = Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyyMMdd_HHmmss');
+  const fileName = 'HTBT_' + safeShd + '_' + slotTag + '_' + ts + '.' + ext;
+
+  const folder = getHtTruocBtSauImageFolder_();
+  const blob = Utilities.newBlob(bytes, mime, fileName);
+  const file = folder.createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  return 'https://lh3.googleusercontent.com/d/' + file.getId();
+}
+
+function htBtNormalizeCause_(rawCause) {
+  const folded = billHdr_(rawCause);
+  if (folded === 'khg hen lai' || folded === 'kh hen lai') {
+    return 'KHG hẹn lại';
+  }
+  if (folded === 'kh lien he khong duoc' || folded === 'khg lien he khong duoc') {
+    return 'KH liên hệ không được';
+  }
+  return '';
+}
+
+function htBtSafeCellText_(val) {
+  const s = String(val === null || val === undefined ? '' : val);
+  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+
+function htBtColMap_(sh, headerRow, requiredSpecs, optionalSpecs) {
+  const rawHeaders = sh.getRange(headerRow, 1, 1, sh.getLastColumn()).getValues()[0];
+  const nfcHeaders = rawHeaders.map(normHeader_);
+  const asciiHeaders = rawHeaders.map(billHdr_);
+  const compactHeaders = asciiHeaders.map(function (h) { return h.replace(/[_\s]+/g, ' ').trim(); });
+
+  function findIdx(aliases) {
+    for (let a = 0; a < aliases.length; a++) {
+      const target = aliases[a];
+      let idx = nfcHeaders.indexOf(normHeader_(target));
+      if (idx >= 0) return idx;
+      const asc = billHdr_(target);
+      idx = asciiHeaders.indexOf(asc);
+      if (idx >= 0) return idx;
+      const cmp = asc.replace(/[_\s]+/g, ' ').trim();
+      idx = compactHeaders.indexOf(cmp);
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  }
+
+  const colMap = {};
+  requiredSpecs.forEach(function (spec) {
+    const idx = findIdx(spec.aliases);
+    if (idx < 0) {
+      throw new Error('Sheet HT Trước - BT Sau thiếu cột "' + spec.label + '"');
+    }
+    colMap[spec.key] = idx;
+  });
+
+  (optionalSpecs || []).forEach(function (spec) {
+    const idx = findIdx(spec.aliases);
+    if (idx >= 0) colMap[spec.key] = idx;
+  });
+
+  return colMap;
+}
+
+function htBtComputeNextId_(sh, headerRow, idColIdx, shdColIdx) {
+  const lastRow = sh.getLastRow();
+  let maxId = 0;
+  let lastDataRow = headerRow;
+  const usedIds = {};
+
+  if (lastRow > headerRow) {
+    const n = lastRow - headerRow;
+    const first = headerRow + 1;
+    const ids = sh.getRange(first, idColIdx + 1, n, 1).getValues();
+    const shds = sh.getRange(first, shdColIdx + 1, n, 1).getDisplayValues();
+    for (let i = 0; i < n; i++) {
+      const raw = String(ids[i][0] === null || ids[i][0] === undefined ? '' : ids[i][0]).trim();
+      if (raw !== '') {
+        usedIds[raw] = true;
+        const parsed = parseInt(raw, 10);
+        if (!isNaN(parsed) && parsed > maxId) maxId = parsed;
+      }
+      if (raw !== '' || String(shds[i][0] || '').trim() !== '') {
+        lastDataRow = first + i;
+      }
+    }
+  }
+
+  const props = PropertiesService.getScriptProperties();
+  const savedLast = parseInt(String(props.getProperty(HT_TRUOC_BT_SAU.LAST_ID_PROP_KEY) || '0'), 10);
+  let candidate = Math.max(maxId, isNaN(savedLast) ? 0 : savedLast) + 1;
+  while (usedIds[String(candidate)]) {
+    candidate++;
+  }
+  props.setProperty(HT_TRUOC_BT_SAU.LAST_ID_PROP_KEY, String(candidate));
+
+  return { newId: candidate, newRow: lastDataRow + 1 };
+}
+
+function apiHtTruocBtSauSubmit(token, shd, cause, image1, image2, emailHint) {
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try {
+    const s = requireSession_(token, emailHint);
+    if (!s) return { ok: false, expired: true, msg: 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' };
+    if (!canUseHtTruocBtSau_(s.emp, s.role)) {
+      return { ok: false, forbidden: true, msg: 'Chức danh của bạn không có quyền thực hiện HT Trước - BT Sau.' };
+    }
+
+    const email = s.email;
+    const emp = s.emp;
+    if (!emp.profile.code) return { ok: false, msg: 'Tài khoản chưa có Mã NV trong danh sách.' };
+    if (!emp.profile.inside) return { ok: false, msg: 'Tài khoản chưa có Account Inside trong danh sách.' };
+
+    const cleanShd = String(shd || '').trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9._\-\/]{3,29}$/.test(cleanShd)) {
+      return { ok: false, msg: 'Số Hợp Đồng (SHD) không hợp lệ (tối thiểu 4 ký tự, viết liền không dấu).' };
+    }
+
+    const cleanCause = htBtNormalizeCause_(cause);
+    if (!cleanCause) {
+      return { ok: false, msg: 'Nguyên nhân không hợp lệ. Vui lòng chọn "KHG hẹn lại" hoặc "KH liên hệ không được".' };
+    }
+
+    const img1Data = String(image1 || '').trim();
+    const img2Data = String(image2 || '').trim();
+    if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+\/=\r\n]+$/i.test(img1Data)) {
+      return { ok: false, msg: 'Vui lòng đính kèm Ảnh cuộc gọi KH (Hinh_anh_1) hợp lệ.' };
+    }
+    if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+\/=\r\n]+$/i.test(img2Data)) {
+      return { ok: false, msg: 'Vui lòng đính kèm Ảnh tin nhắn cho KH (Hinh_anh_2) hợp lệ.' };
+    }
+    if (img1Data.length > HT_TRUOC_BT_SAU.MAX_IMG_CHARS || img2Data.length > HT_TRUOC_BT_SAU.MAX_IMG_CHARS) {
+      return { ok: false, msg: 'Kích thước hình ảnh quá lớn, vui lòng chọn hoặc chụp lại ảnh nhỏ hơn.' };
+    }
+
+    lock.waitLock(25000);
+    locked = true;
+
+    const sh = getHtTruocBtSauSheet_();
+    const H = HT_TRUOC_BT_SAU.HEADER_ROW;
+    const c = htBtColMap_(
+      sh,
+      H,
+      [
+        { key: 'id', label: 'ID', aliases: ['ID'] },
+        { key: 'task', label: 'Tác Vụ', aliases: ['Tác Vụ', 'Ta\u0301c Vu\u0323', 'Tac Vu'] },
+        { key: 'email', label: 'Email', aliases: ['Email', 'Mail'] },
+        { key: 'msnv', label: 'MSNV', aliases: ['MSNV', 'Ma NV', 'Mã NV'] },
+        { key: 'inside', label: 'Account Inside', aliases: ['Account Inside', 'Inside Account'] },
+        { key: 'shd', label: 'SHD', aliases: ['SHD', 'Số Hợp Đồng', 'So Hop Dong'] },
+        { key: 'cause', label: 'Nguyên Nhân', aliases: ['Nguyên Nhân', 'Nguyen Nhan'] },
+        { key: 'img1', label: 'Hinh_anh_1', aliases: ['Hinh_anh_1', 'Hình Ảnh 1', 'Hinh anh 1'] },
+        { key: 'img2', label: 'Hinh_anh_2', aliases: ['Hinh_anh_2', 'Hình Ảnh 2', 'Hinh anh 2'] }
+      ],
+      [
+        { key: 'updatedAt', label: 'Ngày Cập Nhật', aliases: ['Ngày Cập Nhật', 'Ngay Cap Nhat'] },
+        { key: 'result', label: 'Kết Quả', aliases: ['Kết Quả', 'Ket Qua'] }
+      ]
+    );
+
+    let img1Url = '';
+    let img2Url = '';
+    try {
+      img1Url = uploadHtTruocBtSauImageToDrive_(img1Data, cleanShd, 'CuocGoiKH');
+      img2Url = uploadHtTruocBtSauImageToDrive_(img2Data, cleanShd, 'TinNhanKH');
+    } catch (driveErr) {
+      console.error(driveErr);
+      const errMsg = String(driveErr && driveErr.message ? driveErr.message : driveErr);
+      if (errMsg.toLowerCase().indexOf('permission') >= 0 || errMsg.toLowerCase().indexOf('driveapp') >= 0 || errMsg.toLowerCase().indexOf('auth') >= 0) {
+        return {
+          ok: false,
+          msg: 'Apps Script chưa được cấp quyền Google Drive để lưu hình ảnh. Vui lòng chạy hàm authorizeHtTruocBtSauDrive() một lần trong Apps Script Editor rồi Deploy bản mới.'
+        };
+      }
+      return { ok: false, msg: 'Lỗi tải hình ảnh lên Google Drive: ' + errMsg };
+    }
+
+    const nextInfo = htBtComputeNextId_(sh, H, c.id, c.shd);
+    const newId = nextInfo.newId;
+    const newRow = nextInfo.newRow;
+    if (newRow > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), newRow - sh.getMaxRows());
+
+    const rowData = [
+      { col: c.id, val: newId, text: false, date: false },
+      { col: c.task, val: HT_TRUOC_BT_SAU.TASK, text: true, date: false },
+      { col: c.email, val: htBtSafeCellText_(email), text: true, date: false },
+      { col: c.msnv, val: htBtSafeCellText_(emp.profile.code), text: true, date: false },
+      { col: c.inside, val: htBtSafeCellText_(emp.profile.inside), text: true, date: false },
+      { col: c.shd, val: htBtSafeCellText_(cleanShd), text: true, date: false },
+      { col: c.cause, val: htBtSafeCellText_(cleanCause), text: true, date: false },
+      { col: c.img1, val: img1Url, text: true, date: false },
+      { col: c.img2, val: img2Url, text: true, date: false }
+    ];
+
+    if (typeof c.updatedAt === 'number') {
+      rowData.push({ col: c.updatedAt, val: new Date(), text: false, date: true });
+    }
+    if (typeof c.result === 'number') {
+      rowData.push({ col: c.result, val: 'Chưa xử lý', text: true, date: false });
+    }
+
+    rowData.forEach(function (item) {
+      const cell = sh.getRange(newRow, item.col + 1);
+      if (item.text) cell.setNumberFormat('@');
+      if (item.date) cell.setNumberFormat(HT_TRUOC_BT_SAU.DATE_FMT);
+      cell.setValue(item.val);
+    });
+    SpreadsheetApp.flush();
+
+    return {
+      ok: true,
+      id: String(newId),
+      task: HT_TRUOC_BT_SAU.TASK,
+      email: email,
+      msnv: emp.profile.code,
+      inside: emp.profile.inside,
+      shd: cleanShd,
+      cause: cleanCause,
+      image1Url: img1Url,
+      image2Url: img2Url
+    };
+  } catch (e) {
+    console.error(e);
+    return { ok: false, msg: 'Lỗi hệ thống: ' + (e && e.message ? e.message : e) };
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
   }
 }
